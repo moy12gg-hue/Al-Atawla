@@ -1,0 +1,6 @@
+{
+  "name": "Al Atawla | العتاولة",
+  "description": "العتاولة للمشويات والأكلات السورية — منيو رقمي فاخر مع طلب مباشر عبر واتساب ومساعد ذكي، فكرتنا في أكلتنا.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

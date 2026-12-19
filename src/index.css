@@ -1,0 +1,121 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-obsidian: #0a0a0a;
+  --color-charcoal: #121212;
+  --color-surface: #181715;
+  --color-gold: #d4af37;
+  --color-gold-light: #f2d675;
+  --color-gold-dark: #a8841f;
+  --color-ivory: #f5f2ea;
+  --color-whatsapp: #25d366;
+  --font-arabic: "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-display-ar: "El Messiri", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-display: "Playfair Display", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", "IBM Plex Sans Arabic", system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    background-color: #0a0a0a;
+    color: #f5f2ea;
+    font-family: var(--font-arabic);
+  }
+
+  html[lang="en"] {
+    font-family: var(--font-sans);
+  }
+
+  html[lang="ar"] h1,
+  html[lang="ar"] h2 {
+    font-family: var(--font-display-ar);
+  }
+
+  html[lang="en"] h1,
+  html[lang="en"] h2 {
+    font-family: var(--font-display);
+  }
+
+  body {
+    overflow-x: clip;
+    background-color: #0a0a0a;
+    min-height: 100dvh;
+  }
+
+  :focus-visible {
+    outline: 2px solid #d4af37;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+.font-display-en {
+  font-family: var(--font-display);
+}
+
+.font-display-ar {
+  font-family: var(--font-display-ar);
+}
+
+.gold-gradient-text {
+  background: linear-gradient(135deg, #f2d675 0%, #d4af37 52%, #a8841f 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.gold-gradient-bg {
+  background: linear-gradient(135deg, #f2d675 0%, #d4af37 55%, #a8841f 100%);
+}
+
+.gold-border {
+  border-color: rgba(212, 175, 55, 0.24);
+}
+
+.gold-border-strong {
+  border-color: rgba(212, 175, 55, 0.48);
+}
+
+.gold-glow {
+  box-shadow: 0 12px 32px -12px rgba(212, 175, 55, 0.28);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pb-safe {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-dark {
+  background: linear-gradient(90deg, #151412 25%, #23201b 50%, #151412 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.6s ease-in-out infinite;
+}

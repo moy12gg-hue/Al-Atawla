@@ -1,0 +1,558 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
+import type {
+  CartItem,
+  Category,
+  ItemVariant,
+  Language,
+  MenuItem,
+  OrderRecord,
+  RestaurantSettings,
+} from './types';
+import { storage } from './lib/storage';
+import { strings } from './lib/i18n';
+import { Header } from './components/Header';
+import { HeroSection } from './components/HeroSection';
+import { CategoryNav } from './components/CategoryNav';
+import { MenuCard } from './components/MenuCard';
+import { ItemDetailModal } from './components/ItemDetailModal';
+import { CartDrawer } from './components/CartDrawer';
+import { CheckoutModal } from './components/CheckoutModal';
+import { FloatingActions } from './components/FloatingActions';
+import { AIChatWidget } from './components/AIChatWidget';
+import { InfoFooter } from './components/InfoFooter';
+import { PrintedMenuModal } from './components/PrintedMenuModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { AdminDashboard } from './components/AdminDashboard';
+
+export default function App() {
+  const [lang, setLang] = useState<Language>(() => storage.getLanguage());
+  const [categories, setCategories] = useState<Category[]>(() => storage.getCategories());
+  const [items, setItems] = useState<MenuItem[]>(() => storage.getItems());
+  const [settings, setSettings] = useState<RestaurantSettings>(() => storage.getSettings());
+  const [orders, setOrders] = useState<OrderRecord[]>(() => storage.getOrders());
+  const [cart, setCart] = useState<CartItem[]>(() => storage.getCart());
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => storage.getFavorites());
+  const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
+  const [adminAuth, setAdminAuth] = useState<boolean>(() => storage.getAdminAuthenticated());
+
+  const [view, setView] = useState<'store' | 'admin'>('store');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategoryId, setActiveCategoryId] = useState<string>(
+    () => storage.getCategories()[0]?.id ?? 'grills'
+  );
+  const [selectedItem, setSelectedItem] = useState<MenuItem | null>(null);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [printedMenuOpen, setPrintedMenuOpen] = useState(false);
+  const [addedToastName, setAddedToastName] = useState<string | null>(null);
+  const addedToastTimer = useRef<number | null>(null);
+
+  const isScrollingToSection = useRef(false);
+
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+
+  const sortedCategories = useMemo(
+    () => [...categories].sort((a, b) => a.sortOrder - b.sortOrder),
+    [categories]
+  );
+
+  // Sync RTL/LTR direction and document title with selected language
+  useEffect(() => {
+    storage.setLanguage(lang);
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    document.title =
+      lang === 'ar'
+        ? `${settings.nameAr} | ${settings.nameEn} — مشويات وأكلات سورية`
+        : `${settings.nameEn} | ${settings.nameAr} — Charcoal Grills & Syrian Food`;
+  }, [lang, settings.nameAr, settings.nameEn]);
+
+  // Persist cart automatically
+  useEffect(() => {
+    storage.setCart(cart);
+  }, [cart]);
+
+  // Persist favorites automatically
+  useEffect(() => {
+    storage.setFavorites(favoriteIds);
+  }, [favoriteIds]);
+
+  const toggleFavorite = useCallback((itemId: string) => {
+    setFavoriteIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+    );
+  }, []);
+
+  // Scroll-spy for category sections
+  useEffect(() => {
+    if (view !== 'store' || searchQuery.trim() || showFavoritesOnly) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (isScrollingToSection.current) return;
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
+        if (visible[0]) {
+          const id = visible[0].target.getAttribute('data-cat-section');
+          if (id) setActiveCategoryId(id);
+        }
+      },
+      { rootMargin: '-140px 0px -60% 0px', threshold: [0, 0.25] }
+    );
+
+    const nodes = document.querySelectorAll('[data-cat-section]');
+    nodes.forEach((n) => observer.observe(n));
+    return () => observer.disconnect();
+  }, [view, searchQuery, showFavoritesOnly, sortedCategories]);
+
+  const filteredByCategory = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sortedCategories
+      .map((category) => {
+        const catItems = items
+          .filter((item) => item.categoryId === category.id)
+          .filter((item) => (!showFavoritesOnly ? true : favoriteSet.has(item.id)))
+          .filter((item) => {
+            if (!q) return true;
+            return (
+              item.nameAr.toLowerCase().includes(q) ||
+              item.nameEn.toLowerCase().includes(q) ||
+              item.descriptionAr.toLowerCase().includes(q) ||
+              item.descriptionEn.toLowerCase().includes(q)
+            );
+          })
+          .sort((a, b) => a.sortOrder - b.sortOrder);
+        return { category, items: catItems };
+      })
+      .filter((group) => group.items.length > 0);
+  }, [sortedCategories, items, searchQuery, showFavoritesOnly, favoriteSet]);
+
+  const categoryItemCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of items) {
+      counts[item.categoryId] = (counts[item.categoryId] ?? 0) + 1;
+    }
+    return counts;
+  }, [items]);
+
+  const visibleItems = useMemo(
+    () => filteredByCategory.flatMap((group) => group.items),
+    [filteredByCategory]
+  );
+
+  const selectedIndex = useMemo(
+    () => (selectedItem ? visibleItems.findIndex((i) => i.id === selectedItem.id) : -1),
+    [selectedItem, visibleItems]
+  );
+
+  const handlePrevItem = useCallback(() => {
+    if (visibleItems.length < 2 || selectedIndex < 0) return;
+    const prevIdx = (selectedIndex - 1 + visibleItems.length) % visibleItems.length;
+    setSelectedItem(visibleItems[prevIdx]);
+  }, [visibleItems, selectedIndex]);
+
+  const handleNextItem = useCallback(() => {
+    if (visibleItems.length < 2 || selectedIndex < 0) return;
+    const nextIdx = (selectedIndex + 1) % visibleItems.length;
+    setSelectedItem(visibleItems[nextIdx]);
+  }, [visibleItems, selectedIndex]);
+
+  useEffect(() => {
+    return () => {
+      if (addedToastTimer.current !== null) {
+        window.clearTimeout(addedToastTimer.current);
+      }
+    };
+  }, []);
+
+  const cartCount = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart]
+  );
+  const cartSubtotal = useMemo(
+    () => cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
+    [cart]
+  );
+
+  const addToCart = useCallback(
+    (
+      item: MenuItem,
+      variant: ItemVariant | undefined,
+      quantity: number,
+      notes: string
+    ) => {
+      const unitPrice = variant ? variant.price : item.price;
+      const cartKey = `${item.id}::${variant?.id ?? 'base'}::${notes}`;
+      setCart((prev) => {
+        const existing = prev.find((line) => line.cartKey === cartKey);
+        if (existing) {
+          return prev.map((line) =>
+            line.cartKey === cartKey
+              ? { ...line, quantity: line.quantity + quantity }
+              : line
+          );
+        }
+        return [
+          ...prev,
+          {
+            cartKey,
+            itemId: item.id,
+            nameAr: item.nameAr,
+            nameEn: item.nameEn,
+            imageUrl: item.imageUrl,
+            variantId: variant?.id,
+            variantLabelAr: variant?.labelAr,
+            variantLabelEn: variant?.labelEn,
+            unitPrice,
+            quantity,
+            notes: notes || undefined,
+          },
+        ];
+      });
+      setAddedToastName(lang === 'ar' ? item.nameAr : item.nameEn);
+      if (addedToastTimer.current !== null) {
+        window.clearTimeout(addedToastTimer.current);
+      }
+      addedToastTimer.current = window.setTimeout(() => {
+        setAddedToastName(null);
+        addedToastTimer.current = null;
+      }, 1000);
+    },
+    [lang]
+  );
+
+  const handleQuickAdd = useCallback(
+    (item: MenuItem) => {
+      addToCart(item, undefined, 1, '');
+    },
+    [addToCart]
+  );
+
+  const updateCartQty = (cartKey: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((line) =>
+          line.cartKey === cartKey ? { ...line, quantity: line.quantity + delta } : line
+        )
+        .filter((line) => line.quantity > 0)
+    );
+  };
+
+  const removeCartItem = (cartKey: string) => {
+    setCart((prev) => prev.filter((line) => line.cartKey !== cartKey));
+  };
+
+  const handleOrderComplete = (order: OrderRecord) => {
+    const nextOrders = storage.addOrder(order);
+    setOrders(nextOrders);
+    setCart([]);
+  };
+
+  const scrollRafId = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafId.current !== null) {
+        window.cancelAnimationFrame(scrollRafId.current);
+      }
+    };
+  }, []);
+
+  const scrollToElement = useCallback((id: string) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const headerHeight = document.querySelector('header')?.offsetHeight ?? 64;
+    const navHeight = id === 'menu' ? 0 : (document.getElementById('menu')?.offsetHeight ?? 64);
+    const y = el.getBoundingClientRect().top + window.scrollY - (headerHeight + navHeight + (id === 'menu' ? 0 : 12));
+    window.scrollTo({ top: Math.max(0, y), behavior: 'auto' });
+  }, []);
+
+  const handleSelectCategory = useCallback(
+    (id: string) => {
+      isScrollingToSection.current = true;
+      if (scrollRafId.current !== null) {
+        window.cancelAnimationFrame(scrollRafId.current);
+      }
+
+      const finish = () => {
+        scrollToElement(`cat-${id}`);
+        setActiveCategoryId(id);
+        scrollRafId.current = window.requestAnimationFrame(() => {
+          isScrollingToSection.current = false;
+          scrollRafId.current = null;
+        });
+      };
+
+      if (searchQuery || showFavoritesOnly) {
+        setSearchQuery('');
+        setShowFavoritesOnly(false);
+        scrollRafId.current = window.requestAnimationFrame(finish);
+      } else {
+        finish();
+      }
+    },
+    [searchQuery, showFavoritesOnly, scrollToElement]
+  );
+
+  const handleToggleFavoritesView = useCallback(() => {
+    setShowFavoritesOnly((prev) => {
+      const next = !prev;
+      if (next) {
+        scrollToElement('menu');
+      }
+      return next;
+    });
+  }, [scrollToElement]);
+
+  const toggleLang = () => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'));
+
+  if (view === 'admin') {
+    return (
+      <AdminDashboard
+        lang={lang}
+        authenticated={adminAuth}
+        categories={sortedCategories}
+        items={items}
+        orders={orders}
+        settings={settings}
+        onLogin={() => {
+          setAdminAuth(true);
+          storage.setAdminAuthenticated(true);
+        }}
+        onLogout={() => {
+          setAdminAuth(false);
+          storage.setAdminAuthenticated(false);
+        }}
+        onExit={() => setView('store')}
+        onToggleLang={toggleLang}
+        onSaveCategories={(cats) => {
+          setCategories(cats);
+          storage.setCategories(cats);
+        }}
+        onSaveItems={(nextItems) => {
+          setItems(nextItems);
+          storage.setItems(nextItems);
+        }}
+        onSaveOrders={(nextOrders) => {
+          setOrders(nextOrders);
+          storage.setOrders(nextOrders);
+        }}
+        onSaveSettings={(nextSettings) => {
+          setSettings(nextSettings);
+          storage.setSettings(nextSettings);
+        }}
+        onResetDefaults={() => {
+          const defaults = storage.resetMenuDefaults();
+          setCategories(defaults.categories);
+          setItems(defaults.items);
+          setSettings(defaults.settings);
+        }}
+      />
+    );
+  }
+
+  const t = strings[lang];
+
+  return (
+    <div className="min-h-dvh bg-[#0A0A0A] text-[#F5F2EA]">
+      <OfflineIndicator lang={lang} />
+
+      <Header
+        settings={settings}
+        lang={lang}
+        cartCount={cartCount}
+        onToggleLang={toggleLang}
+        onOpenCart={() => setCartOpen(true)}
+        onOpenAdmin={() => setView('admin')}
+        onScrollTo={scrollToElement}
+      />
+
+      <main>
+        <HeroSection
+          settings={settings}
+          lang={lang}
+          totalItems={items.length}
+          totalCategories={sortedCategories.length}
+          onBrowseMenu={() => scrollToElement('menu')}
+          onOpenPrintedMenu={() => setPrintedMenuOpen(true)}
+        />
+
+        <CategoryNav
+          categories={sortedCategories}
+          itemCounts={categoryItemCounts}
+          activeCategoryId={activeCategoryId}
+          searchQuery={searchQuery}
+          lang={lang}
+          favoriteCount={favoriteIds.length}
+          showFavoritesOnly={showFavoritesOnly}
+          onToggleFavoritesView={handleToggleFavoritesView}
+          onSelectCategory={handleSelectCategory}
+          onSearchChange={setSearchQuery}
+        />
+
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-12 sm:space-y-16">
+          {filteredByCategory.length === 0 ? (
+            <div className="rounded-3xl border border-white/10 bg-[#121212] py-16 px-6 text-center space-y-3">
+              <p className="text-lg font-bold text-[#F2D675]">
+                {showFavoritesOnly ? t.noFavoritesTitle : t.noResults}
+              </p>
+              {showFavoritesOnly && (
+                <p className="mx-auto max-w-sm text-sm text-[#F5F2EA]/65">
+                  {t.noFavoritesDesc}
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setShowFavoritesOnly(false);
+                }}
+                className="mt-2 rounded-xl gold-gradient-bg px-5 py-2.5 text-sm font-bold text-[#0A0A0A] cursor-pointer"
+              >
+                {showFavoritesOnly ? t.browseAllItems : t.clearSearch}
+              </button>
+            </div>
+          ) : (
+            filteredByCategory.map(({ category, items: catItems }) => (
+              <section
+                key={category.id}
+                id={`cat-${category.id}`}
+                data-cat-section={category.id}
+                className="scroll-mt-44 space-y-4"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-baseline gap-3">
+                    <h2
+                      className={`text-2xl sm:text-[32px] font-bold gold-gradient-text leading-tight shrink-0 ${
+                        lang === 'en' ? 'font-display-en tracking-tight' : 'font-display-ar'
+                      }`}
+                    >
+                      {lang === 'ar' ? category.nameAr : category.nameEn}
+                    </h2>
+                    <span className="text-xs sm:text-sm text-[#D4AF37]/75 tabular-nums whitespace-nowrap shrink-0">
+                      {catItems.length}{' '}
+                      {lang === 'ar' ? (catItems.length === 1 ? 'صنف' : catItems.length <= 10 ? 'أصناف' : 'صنف') : catItems.length === 1 ? 'item' : 'items'}
+                    </span>
+                    <span
+                      className={`h-px flex-1 self-center ${
+                        lang === 'ar'
+                          ? 'bg-gradient-to-l from-[#D4AF37]/45 via-[#D4AF37]/15 to-transparent'
+                          : 'bg-gradient-to-r from-[#D4AF37]/45 via-[#D4AF37]/15 to-transparent'
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </div>
+                  {(category.noteAr || category.noteEn) && (
+                    <p className="text-xs sm:text-sm text-[#F5F2EA]/55 leading-relaxed">
+                      {lang === 'ar' ? category.noteAr : category.noteEn}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 sm:gap-3">
+                  {catItems.map((item) => (
+                    <MenuCard
+                      key={item.id}
+                      item={item}
+                      lang={lang}
+                      settings={settings}
+                      isFavorite={favoriteSet.has(item.id)}
+                      onToggleFavorite={toggleFavorite}
+                      onOpenDetail={setSelectedItem}
+                      onQuickAdd={handleQuickAdd}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
+        </div>
+      </main>
+
+      <InfoFooter
+        settings={settings}
+        lang={lang}
+        onOpenPrintedMenu={() => setPrintedMenuOpen(true)}
+        onOpenAdmin={() => setView('admin')}
+      />
+
+      <FloatingActions
+        lang={lang}
+        settings={settings}
+        cartCount={cartCount}
+        cartSubtotal={cartSubtotal}
+        chatOpen={chatOpen}
+        onOpenCart={() => setCartOpen(true)}
+        onOpenChat={() => setChatOpen(true)}
+      />
+
+      {addedToastName && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-xl border gold-border-strong bg-[#12110E] px-4 py-2 text-xs sm:text-sm font-bold text-[#F2D675] shadow-xl whitespace-nowrap max-w-[90vw]"
+        >
+          <Check className="h-4 w-4 text-emerald-400 shrink-0" />
+          <span className="truncate">
+            {t.addedFeedback}: {addedToastName}
+          </span>
+        </div>
+      )}
+
+      <ItemDetailModal
+        item={selectedItem}
+        lang={lang}
+        settings={settings}
+        isFavorite={selectedItem ? favoriteSet.has(selectedItem.id) : false}
+        canNavigate={visibleItems.length > 1 && selectedIndex >= 0}
+        currentIndex={selectedIndex}
+        totalCount={visibleItems.length}
+        onPrev={handlePrevItem}
+        onNext={handleNextItem}
+        onToggleFavorite={toggleFavorite}
+        onClose={() => setSelectedItem(null)}
+        onAddToCart={addToCart}
+      />
+
+      <CartDrawer
+        isOpen={cartOpen}
+        items={cart}
+        lang={lang}
+        settings={settings}
+        onClose={() => setCartOpen(false)}
+        onUpdateQty={updateCartQty}
+        onRemoveItem={removeCartItem}
+        onProceedCheckout={() => {
+          setCartOpen(false);
+          setCheckoutOpen(true);
+        }}
+      />
+
+      <CheckoutModal
+        isOpen={checkoutOpen}
+        items={cart}
+        lang={lang}
+        settings={settings}
+        onClose={() => setCheckoutOpen(false)}
+        onOrderComplete={handleOrderComplete}
+      />
+
+      <AIChatWidget
+        isOpen={chatOpen}
+        lang={lang}
+        categories={sortedCategories}
+        items={items}
+        settings={settings}
+        onClose={() => setChatOpen(false)}
+      />
+
+      <PrintedMenuModal
+        isOpen={printedMenuOpen}
+        lang={lang}
+        onClose={() => setPrintedMenuOpen(false)}
+      />
+    </div>
+  );
+}

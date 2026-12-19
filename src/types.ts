@@ -1,0 +1,96 @@
+export type Language = 'ar' | 'en';
+
+export type ItemBadge = 'best_seller' | 'new' | 'spicy';
+
+export interface ItemVariant {
+  id: string;
+  labelAr: string;
+  labelEn: string;
+  price: number;
+}
+
+export interface Category {
+  id: string;
+  nameAr: string;
+  nameEn: string;
+  noteAr?: string;
+  noteEn?: string;
+  imageUrl?: string;
+  sortOrder: number;
+}
+
+export interface MenuItem {
+  id: string;
+  categoryId: string;
+  nameAr: string;
+  nameEn: string;
+  descriptionAr: string;
+  descriptionEn: string;
+  price: number;
+  variants?: ItemVariant[];
+  imageUrl: string;
+  available: boolean;
+  badges?: ItemBadge[];
+  sortOrder: number;
+}
+
+export interface CartItem {
+  cartKey: string;
+  itemId: string;
+  nameAr: string;
+  nameEn: string;
+  imageUrl: string;
+  variantId?: string;
+  variantLabelAr?: string;
+  variantLabelEn?: string;
+  unitPrice: number;
+  quantity: number;
+  notes?: string;
+}
+
+export type OrderType = 'delivery' | 'pickup';
+export type OrderStatus = 'new' | 'confirmed' | 'completed' | 'cancelled';
+
+export interface OrderRecord {
+  id: string;
+  reference: string;
+  customerName: string;
+  customerPhone: string;
+  orderType: OrderType;
+  address?: string;
+  notes?: string;
+  items: CartItem[];
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  language: Language;
+  status: OrderStatus;
+  createdAt: string;
+}
+
+export interface RestaurantSettings {
+  nameAr: string;
+  nameEn: string;
+  taglineAr: string;
+  taglineEn: string;
+  logoUrl?: string;
+  addressAr: string;
+  addressEn: string;
+  hoursAr: string;
+  hoursEn: string;
+  phone: string;
+  secondaryPhone: string;
+  whatsappNumber: string;
+  deliveryFee: number;
+  mapUrl: string;
+  currencyAr: string;
+  currencyEn: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: string;
+  isError?: boolean;
+}
