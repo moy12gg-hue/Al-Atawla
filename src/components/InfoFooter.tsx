@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, MapPin, MessageCircle, Phone, FileImage, Lock } from 'lucide-react';
+import { Clock, MapPin, MessageCircle, Phone, FileImage } from 'lucide-react';
 import type { Language, RestaurantSettings } from '../types';
 import { buildWhatsAppGreetingUrl, strings } from '../lib/i18n';
 import { BrandLogo } from './BrandLogo';
@@ -8,14 +8,14 @@ interface InfoFooterProps {
   settings: RestaurantSettings;
   lang: Language;
   onOpenPrintedMenu: () => void;
-  onOpenAdmin: () => void;
+  onOpenTracker: () => void;
 }
 
 export const InfoFooter: React.FC<InfoFooterProps> = ({
   settings,
   lang,
   onOpenPrintedMenu,
-  onOpenAdmin,
+  onOpenTracker,
 }) => {
   const t = strings[lang];
   const waUrl = buildWhatsAppGreetingUrl(lang, settings);
@@ -86,14 +86,24 @@ export const InfoFooter: React.FC<InfoFooterProps> = ({
               <p className="text-sm leading-relaxed text-[#F5F2EA]/80">
                 {lang === 'ar' ? settings.hoursAr : settings.hoursEn}
               </p>
-              <button
-                type="button"
-                onClick={onOpenPrintedMenu}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D4AF37] hover:text-[#F2D675] cursor-pointer pt-1"
-              >
-                <FileImage className="h-3.5 w-3.5" />
-                <span>{t.viewPrintedMenu}</span>
-              </button>
+              <div className="flex flex-col items-start gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={onOpenPrintedMenu}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D4AF37] hover:text-[#F2D675] cursor-pointer"
+                >
+                  <FileImage className="h-3.5 w-3.5" />
+                  <span>{t.viewPrintedMenu}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenTracker}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F5F2EA]/75 hover:text-[#F2D675] cursor-pointer"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-[#D4AF37]" />
+                  <span>{t.trackOrder}</span>
+                </button>
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -118,19 +128,11 @@ export const InfoFooter: React.FC<InfoFooterProps> = ({
           </div>
         </div>
 
-        <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-white/10 pt-6 text-xs text-[#F5F2EA]/45">
-          <span className="text-[#F5F2EA]/60">
+        <div className="mt-10 flex items-center justify-center border-t border-white/10 pt-6 text-xs text-[#F5F2EA]/55 text-center">
+          <span>
             © {new Date().getFullYear()} {lang === 'ar' ? settings.nameAr : settings.nameEn} —{' '}
             {lang === 'ar' ? 'جميع الحقوق محفوظة' : 'All Rights Reserved'}
           </span>
-          <button
-            type="button"
-            onClick={onOpenAdmin}
-            className="inline-flex items-center gap-1.5 text-[#F5F2EA]/55 hover:text-[#F2D675] transition-colors cursor-pointer"
-          >
-            <Lock className="h-3.5 w-3.5" />
-            <span>{t.adminLoginTitle}</span>
-          </button>
         </div>
       </div>
     </footer>

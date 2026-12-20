@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, MessageCircle, X } from 'lucide-react';
+import { CheckCircle2, MapPin, MessageCircle, X } from 'lucide-react';
 import type { CartItem, Language, OrderRecord, OrderType, RestaurantSettings } from '../types';
 import {
   buildWhatsAppOrderUrl,
@@ -15,7 +15,8 @@ interface CheckoutModalProps {
   lang: Language;
   settings: RestaurantSettings;
   onClose: () => void;
-  onOrderComplete: (order: OrderRecord) => void;
+  onOrderComplete: (order: OrderRecord) => Promise<void> | void;
+  onTrackOrder: (reference: string) => void;
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -25,6 +26,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   settings,
   onClose,
   onOrderComplete,
+  onTrackOrder,
 }) => {
   const t = strings[lang];
   const [customerName, setCustomerName] = useState('');
@@ -33,6 +35,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [address, setAddress] = useState('');
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<{
     order: OrderRecord;
     whatsappUrl: string;
@@ -45,17 +49,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const handleClose = () => {
     setConfirmedOrder(null);
     setErrors({});
+    setSubmitError('');
+    setSubmitting(false);
     onClose();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const nextErrors: Record<string, string> = {};
     if (customerName.trim().length < 2) nextErrors.name = t.errName;
     if (!validateEgyptianPhone(customerPhone)) nextErrors.phone = t.errPhone;
     if (orderType === 'delivery' && address.trim().length < 5) nextErrors.address = t.errAddress;
 
     setErrors(nextErrors);
+    setSubmitError('');
     if (Object.keys(nextErrors).length > 0) return;
 
     const now = new Date();
@@ -81,7 +89,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     };
 
     const whatsappUrl = buildWhatsAppOrderUrl(order, settings);
-    onOrderComplete(order);
+    setSubmitting(true);
+    try {
+      await onOrderComplete(order);
+    } catch {
+      setSubmitError(
+        lang === 'ar'
+          ? 'تعذر حفظ الطلب في قاعدة البيانات، يمكنك المتابعة مباشرة عبر واتساب.'
+          : 'Could not save the order to the database, you can still continue on WhatsApp.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
     setConfirmedOrder({ order, whatsappUrl });
 
     // Open WhatsApp link in a safe anchor navigation / new tab without window.alert
@@ -157,6 +176,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </div>
                 </div>
                 <div className="flex flex-col gap-2.5 pt-1 pb-safe">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ref = confirmedOrder.order.reference;
+                      handleClose();
+                      onTrackOrder(ref);
+                    }}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl gold-gradient-bg py-3.5 text-sm font-bold text-[#0A0A0A] hover:brightness-105 cursor-pointer min-h-[48px]"
+                  >
+                    <MapPin className="h-5 w-5" />
+                    <span>{t.trackOrderLive}</span>
+                  </button>
                   <a
                     href={confirmedOrder.whatsappUrl}
                     target="_blank"
@@ -287,13 +318,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </div>
                 </div>
 
-                <div className="border-t border-white/10 bg-[#0E0E0C] p-4 pb-safe">
+                <div className="border-t border-white/10 bg-[#0E0E0C] p-4 pb-safe space-y-2">
+                  {submitError && (
+                    <p className="text-center text-xs text-amber-300">{submitError}</p>
+                  )}
                   <button
                     type="submit"
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] py-3.5 text-sm sm:text-base font-bold text-[#071A0E] transition-colors cursor-pointer min-h-[50px]"
+                    disabled={submitting}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] disabled:opacity-65 py-3.5 text-sm sm:text-base font-bold text-[#071A0E] transition-colors cursor-pointer min-h-[50px]"
                   >
                     <MessageCircle className="h-5 w-5" />
-                    <span>{t.confirmWhatsApp}</span>
+                    <span>
+                      {submitting
+                        ? lang === 'ar'
+                          ? 'جاري حفظ الطلب...'
+                          : 'Saving order...'
+                        : t.confirmWhatsApp}
+                    </span>
                   </button>
                 </div>
               </form>

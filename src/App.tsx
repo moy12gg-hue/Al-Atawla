@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import type {
   CartItem,
   Category,
@@ -7,8 +14,33 @@ import type {
   Language,
   MenuItem,
   OrderRecord,
+  OrderStatus,
   RestaurantSettings,
 } from './types';
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_MENU_ITEMS,
+  DEFAULT_SETTINGS,
+} from './data/seedMenu';
+import { auth, googleProvider, testConnection } from './lib/firebase';
+import {
+  checkUserIsAdmin,
+  createOrderInDb,
+  deleteCategoryInDb,
+  deleteMenuItemInDb,
+  fetchCatalog,
+  fetchUserFavoritesFromDb,
+  saveCategoryOrderInDb,
+  saveSettingsToDb,
+  saveUserFavoritesToDb,
+  seedDefaultMenuToFirestore,
+  subscribeAdminOrders,
+  swapMenuItemOrderInDb,
+  toggleMenuItemAvailabilityInDb,
+  updateOrderStatusInDb,
+  upsertCategoryInDb,
+  upsertMenuItemInDb,
+} from './lib/firebaseDb';
 import { storage } from './lib/storage';
 import { strings } from './lib/i18n';
 import { Header } from './components/Header';
@@ -23,6 +55,7 @@ import { AIChatWidget } from './components/AIChatWidget';
 import { InfoFooter } from './components/InfoFooter';
 import { PrintedMenuModal } from './components/PrintedMenuModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { OrderTrackerModal } from './components/OrderTrackerModal';
 import { AdminDashboard } from './components/AdminDashboard';
 
 export default function App() {
@@ -30,13 +63,25 @@ export default function App() {
   const [categories, setCategories] = useState<Category[]>(() => storage.getCategories());
   const [items, setItems] = useState<MenuItem[]>(() => storage.getItems());
   const [settings, setSettings] = useState<RestaurantSettings>(() => storage.getSettings());
-  const [orders, setOrders] = useState<OrderRecord[]>(() => storage.getOrders());
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [cart, setCart] = useState<CartItem[]>(() => storage.getCart());
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => storage.getFavorites());
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
-  const [adminAuth, setAdminAuth] = useState<boolean>(() => storage.getAdminAuthenticated());
 
-  const [view, setView] = useState<'store' | 'admin'>('store');
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [checkingAdmin, setCheckingAdmin] = useState(false);
+  const [isDbEmpty, setIsDbEmpty] = useState(false);
+
+  const isAdminPath = () => {
+    const cleanPath = window.location.pathname.replace(/\/+$/, '');
+    return cleanPath === '/admin';
+  };
+
+  const [view, setView] = useState<'store' | 'admin'>(() =>
+    isAdminPath() ? 'admin' : 'store'
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategoryId, setActiveCategoryId] = useState<string>(
     () => storage.getCategories()[0]?.id ?? 'grills'
@@ -46,10 +91,31 @@ export default function App() {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [printedMenuOpen, setPrintedMenuOpen] = useState(false);
+  const [trackerOpen, setTrackerOpen] = useState(false);
+  const [trackerRef, setTrackerRef] = useState<string | null>(null);
+  const [recentOrderRefs, setRecentOrderRefs] = useState<string[]>(() =>
+    storage.getTrackedOrderRefs()
+  );
   const [addedToastName, setAddedToastName] = useState<string | null>(null);
   const addedToastTimer = useRef<number | null>(null);
 
   const isScrollingToSection = useRef(false);
+
+  // Sync view strictly with direct /admin URL path
+  useEffect(() => {
+    const onPopState = () => {
+      setView(isAdminPath() ? 'admin' : 'store');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleExitAdmin = useCallback(() => {
+    setView('store');
+    if (isAdminPath()) {
+      window.history.pushState(null, '', '/');
+    }
+  }, []);
 
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
 
@@ -69,15 +135,122 @@ export default function App() {
         : `${settings.nameEn} | ${settings.nameAr} — Charcoal Grills & Syrian Food`;
   }, [lang, settings.nameAr, settings.nameEn]);
 
-  // Persist cart automatically
+  // Boot Firebase connection check, auth listener, and public catalog fetch
+  useEffect(() => {
+    void testConnection();
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setCurrentUser(user);
+      if (user) {
+        const remoteFavs = await fetchUserFavoritesFromDb(user.uid);
+        if (remoteFavs.length > 0) {
+          setFavoriteIds((prev) => Array.from(new Set([...prev, ...remoteFavs])));
+        }
+      } else {
+        setIsAdmin(false);
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Verify admin authorization strictly against Firestore rules when on /admin
+  useEffect(() => {
+    if (view !== 'admin' || !authReady) return;
+    if (!currentUser) {
+      setIsAdmin(false);
+      setCheckingAdmin(false);
+      return;
+    }
+    let active = true;
+    setCheckingAdmin(true);
+    checkUserIsAdmin(currentUser)
+      .then((flag) => {
+        if (active) setIsAdmin(flag);
+      })
+      .finally(() => {
+        if (active) setCheckingAdmin(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [view, authReady, currentUser]);
+
+  useEffect(() => {
+    let active = true;
+    fetchCatalog()
+      .then((snap) => {
+        if (!active) return;
+        setIsDbEmpty(snap.isEmpty);
+        if (snap.isEmpty) {
+          setCategories(DEFAULT_CATEGORIES);
+          setItems(DEFAULT_MENU_ITEMS);
+          setSettings(DEFAULT_SETTINGS);
+          storage.setCategories(DEFAULT_CATEGORIES);
+          storage.setItems(DEFAULT_MENU_ITEMS);
+          storage.setSettings(DEFAULT_SETTINGS);
+          setActiveCategoryId(DEFAULT_CATEGORIES[0].id);
+          return;
+        }
+        if (snap.settings) {
+          setSettings(snap.settings);
+          storage.setSettings(snap.settings);
+        }
+        if (snap.categories.length > 0) {
+          setCategories(snap.categories);
+          storage.setCategories(snap.categories);
+          setActiveCategoryId((prev) =>
+            snap.categories.some((c) => c.id === prev) ? prev : snap.categories[0].id
+          );
+        }
+        if (snap.items.length > 0) {
+          setItems(snap.items);
+          storage.setItems(snap.items);
+        }
+      })
+      .catch(() => {
+        // Keep cached/default catalog displayed when offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Live orders subscription strictly for authenticated admins inside AdminDashboard
+  const adminUid = currentUser?.uid;
+  useEffect(() => {
+    if (view !== 'admin' || !authReady || !isAdmin || !adminUid) return;
+    const unsub = subscribeAdminOrders(
+      (liveOrders) => setOrders(liveOrders),
+      () => {
+        // Structured error logged in subscribeAdminOrders
+      }
+    );
+    return unsub;
+  }, [view, authReady, isAdmin, adminUid]);
+
+  // Persist cart automatically (local draft)
   useEffect(() => {
     storage.setCart(cart);
   }, [cart]);
 
-  // Persist favorites automatically
+  // Persist favorites locally and debounce sync to Firestore when signed in
+  const favSyncTimer = useRef<number | null>(null);
   useEffect(() => {
     storage.setFavorites(favoriteIds);
-  }, [favoriteIds]);
+    if (!authReady || !adminUid) return;
+    if (favSyncTimer.current !== null) {
+      window.clearTimeout(favSyncTimer.current);
+    }
+    favSyncTimer.current = window.setTimeout(() => {
+      saveUserFavoritesToDb(adminUid, favoriteIds).catch(() => {});
+      favSyncTimer.current = null;
+    }, 1000);
+    return () => {
+      if (favSyncTimer.current !== null) {
+        window.clearTimeout(favSyncTimer.current);
+      }
+    };
+  }, [favoriteIds, authReady, adminUid]);
 
   const toggleFavorite = useCallback((itemId: string) => {
     setFavoriteIds((prev) =>
@@ -244,10 +417,25 @@ export default function App() {
     setCart((prev) => prev.filter((line) => line.cartKey !== cartKey));
   };
 
-  const handleOrderComplete = (order: OrderRecord) => {
-    const nextOrders = storage.addOrder(order);
-    setOrders(nextOrders);
-    setCart([]);
+  const openTracker = useCallback((ref?: string) => {
+    if (ref) {
+      const clean = ref.trim().toUpperCase().replace(/^#/, '');
+      setTrackerRef(clean);
+      setRecentOrderRefs(storage.addTrackedOrderRef(clean));
+    } else {
+      setTrackerRef((prev) => prev ?? recentOrderRefs[0] ?? null);
+    }
+    setTrackerOpen(true);
+  }, [recentOrderRefs]);
+
+  const handleOrderComplete = async (order: OrderRecord) => {
+    const cleanRef = order.reference.trim().toUpperCase().replace(/^#/, '');
+    setRecentOrderRefs(storage.addTrackedOrderRef(cleanRef));
+    try {
+      await createOrderInDb({ ...order, reference: cleanRef }, currentUser?.uid);
+    } finally {
+      setCart([]);
+    }
   };
 
   const scrollRafId = useRef<number | null>(null);
@@ -312,42 +500,133 @@ export default function App() {
     return (
       <AdminDashboard
         lang={lang}
-        authenticated={adminAuth}
+        authReady={authReady && !checkingAdmin}
+        user={currentUser}
+        isAdmin={isAdmin}
+        isDbEmpty={isDbEmpty}
         categories={sortedCategories}
         items={items}
         orders={orders}
         settings={settings}
-        onLogin={() => {
-          setAdminAuth(true);
-          storage.setAdminAuthenticated(true);
+        onGoogleLogin={async () => {
+          await signInWithPopup(auth, googleProvider);
         }}
-        onLogout={() => {
-          setAdminAuth(false);
-          storage.setAdminAuthenticated(false);
+        onEmailPasswordLogin={async (email, password) => {
+          await signInWithEmailAndPassword(auth, email, password);
         }}
-        onExit={() => setView('store')}
+        onLogout={async () => {
+          await signOut(auth);
+          setOrders([]);
+        }}
+        onExit={handleExitAdmin}
         onToggleLang={toggleLang}
-        onSaveCategories={(cats) => {
+        onSeedDatabase={async () => {
+          await seedDefaultMenuToFirestore(
+            DEFAULT_CATEGORIES,
+            DEFAULT_MENU_ITEMS,
+            DEFAULT_SETTINGS
+          );
+          setCategories(DEFAULT_CATEGORIES);
+          setItems(DEFAULT_MENU_ITEMS);
+          setSettings(DEFAULT_SETTINGS);
+          storage.setCategories(DEFAULT_CATEGORIES);
+          storage.setItems(DEFAULT_MENU_ITEMS);
+          storage.setSettings(DEFAULT_SETTINGS);
+          setIsDbEmpty(false);
+        }}
+        onUpsertCategory={async (cat) => {
+          await upsertCategoryInDb(cat);
+          setCategories((prev) => {
+            const exists = prev.some((c) => c.id === cat.id);
+            const next = exists ? prev.map((c) => (c.id === cat.id ? cat : c)) : [...prev, cat];
+            storage.setCategories(next);
+            return next;
+          });
+          setIsDbEmpty(false);
+        }}
+        onDeleteCategory={async (catId) => {
+          await deleteCategoryInDb(catId);
+          setCategories((prev) => {
+            const next = prev.filter((c) => c.id !== catId);
+            storage.setCategories(next);
+            return next;
+          });
+        }}
+        onReorderCategories={async (cats) => {
+          await saveCategoryOrderInDb(cats);
           setCategories(cats);
           storage.setCategories(cats);
         }}
-        onSaveItems={(nextItems) => {
-          setItems(nextItems);
-          storage.setItems(nextItems);
+        onUpsertItem={async (nextItem) => {
+          await upsertMenuItemInDb(nextItem);
+          setItems((prev) => {
+            const exists = prev.some((i) => i.id === nextItem.id);
+            const next = exists
+              ? prev.map((i) => (i.id === nextItem.id ? nextItem : i))
+              : [...prev, nextItem];
+            storage.setItems(next);
+            return next;
+          });
+          setIsDbEmpty(false);
         }}
-        onSaveOrders={(nextOrders) => {
-          setOrders(nextOrders);
-          storage.setOrders(nextOrders);
+        onDeleteItem={async (itemId) => {
+          await deleteMenuItemInDb(itemId);
+          setItems((prev) => {
+            const next = prev.filter((i) => i.id !== itemId);
+            storage.setItems(next);
+            return next;
+          });
         }}
-        onSaveSettings={(nextSettings) => {
+        onToggleItemAvailable={async (item, available) => {
+          await toggleMenuItemAvailabilityInDb(item, available);
+          setItems((prev) => {
+            const next = prev.map((i) => (i.id === item.id ? { ...i, available } : i));
+            storage.setItems(next);
+            return next;
+          });
+        }}
+        onSwapItemOrder={async (a, b) => {
+          await swapMenuItemOrderInDb(a, b);
+          setItems((prev) => {
+            const next = prev
+              .map((i) =>
+                i.id === a.id
+                  ? { ...i, sortOrder: b.sortOrder }
+                  : i.id === b.id
+                  ? { ...i, sortOrder: a.sortOrder }
+                  : i
+              )
+              .sort((x, y) => x.sortOrder - y.sortOrder);
+            storage.setItems(next);
+            return next;
+          });
+        }}
+        onUpdateOrderStatus={async (
+          orderId: string,
+          reference: string,
+          status: OrderStatus
+        ) => {
+          await updateOrderStatusInDb(orderId, reference, status);
+        }}
+        onSaveSettings={async (nextSettings) => {
+          await saveSettingsToDb(nextSettings);
           setSettings(nextSettings);
           storage.setSettings(nextSettings);
+          setIsDbEmpty(false);
         }}
-        onResetDefaults={() => {
-          const defaults = storage.resetMenuDefaults();
-          setCategories(defaults.categories);
-          setItems(defaults.items);
-          setSettings(defaults.settings);
+        onResetDefaults={async () => {
+          await seedDefaultMenuToFirestore(
+            DEFAULT_CATEGORIES,
+            DEFAULT_MENU_ITEMS,
+            DEFAULT_SETTINGS
+          );
+          setCategories(DEFAULT_CATEGORIES);
+          setItems(DEFAULT_MENU_ITEMS);
+          setSettings(DEFAULT_SETTINGS);
+          storage.setCategories(DEFAULT_CATEGORIES);
+          storage.setItems(DEFAULT_MENU_ITEMS);
+          storage.setSettings(DEFAULT_SETTINGS);
+          setIsDbEmpty(false);
         }}
       />
     );
@@ -363,9 +642,10 @@ export default function App() {
         settings={settings}
         lang={lang}
         cartCount={cartCount}
+        hasTrackedOrder={recentOrderRefs.length > 0}
         onToggleLang={toggleLang}
         onOpenCart={() => setCartOpen(true)}
-        onOpenAdmin={() => setView('admin')}
+        onOpenTracker={() => openTracker()}
         onScrollTo={scrollToElement}
       />
 
@@ -420,7 +700,7 @@ export default function App() {
                 key={category.id}
                 id={`cat-${category.id}`}
                 data-cat-section={category.id}
-                className="scroll-mt-44 space-y-4"
+                className="scroll-mt-52 md:scroll-mt-44 space-y-4"
               >
                 <div className="space-y-1">
                   <div className="flex items-baseline gap-3">
@@ -475,7 +755,7 @@ export default function App() {
         settings={settings}
         lang={lang}
         onOpenPrintedMenu={() => setPrintedMenuOpen(true)}
-        onOpenAdmin={() => setView('admin')}
+        onOpenTracker={() => openTracker()}
       />
 
       <FloatingActions
@@ -492,7 +772,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-xl border gold-border-strong bg-[#12110E] px-4 py-2 text-xs sm:text-sm font-bold text-[#F2D675] shadow-xl whitespace-nowrap max-w-[90vw]"
+          className="pointer-events-none fixed top-[104px] md:top-20 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-xl border gold-border-strong bg-[#12110E] px-4 py-2 text-xs sm:text-sm font-bold text-[#F2D675] shadow-xl whitespace-nowrap max-w-[90vw]"
         >
           <Check className="h-4 w-4 text-emerald-400 shrink-0" />
           <span className="truncate">
@@ -537,6 +817,20 @@ export default function App() {
         settings={settings}
         onClose={() => setCheckoutOpen(false)}
         onOrderComplete={handleOrderComplete}
+        onTrackOrder={(ref) => openTracker(ref)}
+      />
+
+      <OrderTrackerModal
+        isOpen={trackerOpen}
+        initialReference={trackerRef}
+        recentRefs={recentOrderRefs}
+        lang={lang}
+        settings={settings}
+        onSelectRef={(ref) => {
+          setTrackerRef(ref);
+          setRecentOrderRefs(storage.addTrackedOrderRef(ref));
+        }}
+        onClose={() => setTrackerOpen(false)}
       />
 
       <AIChatWidget

@@ -50,7 +50,7 @@ export const CategoryNav: React.FC<CategoryNavProps> = React.memo(({
   return (
     <div
       id="menu"
-      className="sticky top-14 sm:top-16 z-30 border-b border-[#D4AF37]/20 bg-[#0A0A0A]"
+      className="sticky top-[94px] md:top-[65px] z-30 border-b border-[#D4AF37]/20 bg-[#0A0A0A]"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-2.5">
         <div className="flex flex-col lg:flex-row lg:items-end gap-2 lg:gap-6">

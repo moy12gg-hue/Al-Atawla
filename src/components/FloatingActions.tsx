@@ -59,8 +59,8 @@ export const FloatingActions: React.FC<FloatingActionsProps> = ({
 
       {!chatOpen && (
         <div
-          className={`fixed end-4 z-30 flex flex-col gap-2.5 transition-all ${
-            cartCount > 0 ? 'bottom-20 sm:bottom-6' : 'bottom-5'
+          className={`fixed end-3.5 sm:end-4 z-30 flex flex-col gap-2.5 pb-[env(safe-area-inset-bottom)] transition-all ${
+            cartCount > 0 ? 'bottom-20 sm:bottom-6' : 'bottom-4 sm:bottom-5'
           }`}
         >
           <button

@@ -37,6 +37,9 @@ export const AIChatWidget: React.FC<AIChatWidgetProps> = ({
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [mobileViewport, setMobileViewport] = useState<{ height: number; offsetTop: number } | null>(
+    null
+  );
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -46,6 +49,45 @@ export const AIChatWidget: React.FC<AIChatWidgetProps> = ({
         : prev
     );
   }, [lang]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setMobileViewport(null);
+      return;
+    }
+
+    const isMobile = () => window.innerWidth < 640;
+    const prevOverflow = document.body.style.overflow;
+    if (isMobile()) {
+      document.body.style.overflow = 'hidden';
+    }
+
+    const updateViewport = () => {
+      if (!isMobile()) {
+        setMobileViewport(null);
+        return;
+      }
+      const vv = window.visualViewport;
+      if (vv) {
+        setMobileViewport({ height: Math.round(vv.height), offsetTop: Math.round(vv.offsetTop) });
+      } else {
+        setMobileViewport({ height: window.innerHeight, offsetTop: 0 });
+      }
+    };
+
+    updateViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateViewport);
+    vv?.addEventListener('scroll', updateViewport);
+    window.addEventListener('resize', updateViewport);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      vv?.removeEventListener('resize', updateViewport);
+      vv?.removeEventListener('scroll', updateViewport);
+      window.removeEventListener('resize', updateViewport);
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -140,7 +182,7 @@ export const AIChatWidget: React.FC<AIChatWidgetProps> = ({
     <AnimatePresence>
       {isOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-end justify-end sm:p-5 pointer-events-none"
+          className="fixed inset-0 z-50 flex items-end justify-end sm:p-5 pointer-events-none"
           role="dialog"
           aria-modal="true"
           aria-label={t.chatTitle}
@@ -150,7 +192,7 @@ export const AIChatWidget: React.FC<AIChatWidgetProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="sm:hidden pointer-events-auto absolute inset-0 bg-black/70 backdrop-blur-sm"
+            className="sm:hidden pointer-events-auto absolute inset-0 bg-black/75"
           />
 
           <motion.div
@@ -158,9 +200,17 @@ export const AIChatWidget: React.FC<AIChatWidgetProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 24, scale: 0.98 }}
             transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-            className="pointer-events-auto relative z-10 flex h-[82dvh] sm:h-[540px] w-full sm:w-[390px] flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border gold-border bg-[#11110F] text-[#F5F2EA] shadow-2xl"
+            style={
+              mobileViewport
+                ? {
+                    height: `${mobileViewport.height}px`,
+                    top: `${mobileViewport.offsetTop}px`,
+                  }
+                : undefined
+            }
+            className="pointer-events-auto fixed inset-x-0 top-0 sm:static sm:inset-auto z-10 flex h-dvh sm:h-[540px] w-full sm:w-[390px] flex-col overflow-hidden rounded-none sm:rounded-2xl border-0 sm:border gold-border bg-[#11110F] text-[#F5F2EA] shadow-2xl"
           >
-            <div className="flex items-center justify-between gap-3 border-b border-[#D4AF37]/20 bg-[#151411] px-4 py-3.5">
+            <div className="shrink-0 flex items-center justify-between gap-3 border-b border-[#D4AF37]/20 bg-[#151411] px-4 pt-[max(0.875rem,env(safe-area-inset-top))] pb-3.5 sm:py-3.5">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl gold-gradient-bg text-[#0A0A0A]">
                   <Bot className="h-5 w-5" />
@@ -174,20 +224,20 @@ export const AIChatWidget: React.FC<AIChatWidgetProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label={t.close}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#F5F2EA]/70 hover:bg-white/5 hover:text-[#F2D675] cursor-pointer"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#F5F2EA]/75 hover:bg-white/5 hover:text-[#F2D675] cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
               {messages.map((msg) => (
                 <div
                   key={msg.id}
                   className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
+                    className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
                       msg.role === 'user'
                         ? 'gold-gradient-bg text-[#0A0A0A] font-medium rounded-ee-sm'
                         : msg.isError
@@ -233,7 +283,7 @@ export const AIChatWidget: React.FC<AIChatWidgetProps> = ({
                 e.preventDefault();
                 void sendMessage(input);
               }}
-              className="border-t border-white/10 bg-[#131210] p-3 pb-safe flex items-center gap-2"
+              className="shrink-0 border-t border-white/10 bg-[#131210] px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center gap-2"
             >
               <input
                 type="text"
@@ -242,7 +292,7 @@ export const AIChatWidget: React.FC<AIChatWidgetProps> = ({
                 placeholder={t.chatPlaceholder}
                 disabled={loading}
                 maxLength={600}
-                className="flex-1 rounded-xl border border-white/10 bg-[#1B1A17] px-3.5 py-2.5 text-sm text-[#F5F2EA] placeholder:text-[#F5F2EA]/40 focus:border-[#D4AF37]/60 focus:outline-none min-h-[44px]"
+                className="flex-1 min-w-0 rounded-xl border border-white/10 bg-[#1B1A17] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F2EA] placeholder:text-[#F5F2EA]/40 focus:border-[#D4AF37]/60 focus:outline-none min-h-[44px]"
               />
               <button
                 type="submit"

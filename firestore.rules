@@ -1,0 +1,384 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Primitives & RBAC Helpers
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Single authorized restaurant owner account (verified email required)
+    function isAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'nbhkhnvgjtg@gmail.com';
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints (verbatim from blueprint)
+    // ---------------------------------------------------------
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+          'nameAr', 'nameEn', 'taglineAr', 'taglineEn',
+          'addressAr', 'addressEn', 'hoursAr', 'hoursEn',
+          'phone', 'secondaryPhone', 'whatsappNumber',
+          'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'nameAr', 'nameEn', 'taglineAr', 'taglineEn', 'logoUrl',
+          'addressAr', 'addressEn', 'hoursAr', 'hoursEn',
+          'phone', 'secondaryPhone', 'whatsappNumber',
+          'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn', 'updatedAt'
+        ])
+        && isBoundedString(data.nameAr, 1, 80)
+        && isBoundedString(data.nameEn, 1, 80)
+        && isBoundedString(data.taglineAr, 0, 160)
+        && isBoundedString(data.taglineEn, 0, 160)
+        && isOptionalBoundedString(data, 'logoUrl', 200000)
+        && isBoundedString(data.addressAr, 0, 240)
+        && isBoundedString(data.addressEn, 0, 240)
+        && isBoundedString(data.hoursAr, 0, 160)
+        && isBoundedString(data.hoursEn, 0, 160)
+        && isBoundedString(data.phone, 7, 25) && data.phone.matches('^[0-9+\\-\\s()]+$')
+        && isBoundedString(data.secondaryPhone, 0, 25)
+        && isBoundedString(data.whatsappNumber, 8, 20) && data.whatsappNumber.matches('^[0-9+]+$')
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000
+        && isBoundedString(data.mapUrl, 0, 500)
+        && isBoundedString(data.currencyAr, 1, 16)
+        && isBoundedString(data.currencyEn, 1, 16)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCategory(data, catId) {
+      return data.keys().hasAll(['id', 'nameAr', 'nameEn', 'sortOrder', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'nameAr', 'nameEn', 'noteAr', 'noteEn', 'imageUrl', 'sortOrder', 'updatedAt'])
+        && data.id == catId
+        && isValidId(data.id)
+        && isBoundedString(data.nameAr, 1, 80)
+        && isBoundedString(data.nameEn, 1, 80)
+        && isOptionalBoundedString(data, 'noteAr', 240)
+        && isOptionalBoundedString(data, 'noteEn', 240)
+        && isOptionalBoundedString(data, 'imageUrl', 200000)
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBadges(data) {
+      return !('badges' in data) || (
+        data.badges is list
+        && data.badges.size() <= 5
+        && data.badges.hasOnly(['best_seller', 'new', 'spicy'])
+      );
+    }
+
+    function isValidVariants(data) {
+      return !('variants' in data) || (
+        data.variants is list
+        && data.variants.size() <= 12
+        && (data.variants.size() == 0 || (
+          data.variants[0] is map
+          && data.variants[0].keys().hasAll(['id', 'labelAr', 'labelEn', 'price'])
+          && data.variants[0].keys().hasOnly(['id', 'labelAr', 'labelEn', 'price'])
+          && isValidId(data.variants[0].id)
+          && isBoundedString(data.variants[0].labelAr, 0, 60)
+          && isBoundedString(data.variants[0].labelEn, 0, 60)
+          && data.variants[0].price is number
+          && data.variants[0].price >= 0
+          && data.variants[0].price <= 50000
+        ))
+      );
+    }
+
+    function isValidMenuItem(data, itemId) {
+      return data.keys().hasAll([
+          'id', 'categoryId', 'nameAr', 'nameEn',
+          'descriptionAr', 'descriptionEn', 'price',
+          'imageUrl', 'available', 'sortOrder', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'categoryId', 'nameAr', 'nameEn',
+          'descriptionAr', 'descriptionEn', 'price',
+          'variants', 'imageUrl', 'available', 'badges', 'sortOrder', 'updatedAt'
+        ])
+        && data.id == itemId
+        && isValidId(data.id)
+        && isValidId(data.categoryId)
+        && isBoundedString(data.nameAr, 1, 120)
+        && isBoundedString(data.nameEn, 1, 120)
+        && isBoundedString(data.descriptionAr, 0, 600)
+        && isBoundedString(data.descriptionEn, 0, 600)
+        && data.price is number && data.price >= 0 && data.price <= 50000
+        && isBoundedString(data.imageUrl, 0, 200000)
+        && data.available is bool
+        && isValidVariants(data)
+        && isValidBadges(data)
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 5000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOrderLineItem(item) {
+      return item is map
+        && item.keys().hasAll(['cartKey', 'itemId', 'nameAr', 'nameEn', 'imageUrl', 'unitPrice', 'quantity'])
+        && item.keys().hasOnly([
+          'cartKey', 'itemId', 'nameAr', 'nameEn', 'imageUrl',
+          'variantId', 'variantLabelAr', 'variantLabelEn',
+          'unitPrice', 'quantity', 'notes'
+        ])
+        && isBoundedString(item.cartKey, 1, 300)
+        && isValidId(item.itemId)
+        && isBoundedString(item.nameAr, 1, 120)
+        && isBoundedString(item.nameEn, 1, 120)
+        && isBoundedString(item.imageUrl, 0, 200000)
+        && isOptionalBoundedString(item, 'variantId', 128)
+        && isOptionalBoundedString(item, 'variantLabelAr', 60)
+        && isOptionalBoundedString(item, 'variantLabelEn', 60)
+        && isOptionalBoundedString(item, 'notes', 300)
+        && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 50000
+        && item.quantity is number && item.quantity >= 1 && item.quantity <= 100;
+    }
+
+    function isValidOrderCommon(data, orderId) {
+      return data.keys().hasAll([
+          'id', 'reference', 'customerName', 'customerPhone',
+          'orderType', 'items', 'subtotal', 'deliveryFee',
+          'total', 'language', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reference', 'customerName', 'customerPhone',
+          'orderType', 'address', 'notes', 'items', 'subtotal',
+          'deliveryFee', 'total', 'language', 'status', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == orderId
+        && isValidId(data.id)
+        && isBoundedString(data.reference, 4, 40) && data.reference.matches('^[a-zA-Z0-9_\\-]+$')
+        && isBoundedString(data.customerName, 2, 120)
+        && isBoundedString(data.customerPhone, 7, 25) && data.customerPhone.matches('^[0-9+\\-\\s()]+$')
+        && data.orderType in ['delivery', 'pickup']
+        && isOptionalBoundedString(data, 'address', 300)
+        && isOptionalBoundedString(data, 'notes', 500)
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 40
+        && isValidOrderLineItem(data.items[0])
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000
+        && (data.orderType == 'delivery' || data.deliveryFee == 0)
+        && data.total is number && data.total == data.subtotal + data.deliveryFee
+        && data.language in ['ar', 'en']
+        && data.status in ['new', 'confirmed', 'completed', 'cancelled']
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOrderCreate(data, orderId) {
+      return isValidOrderCommon(data, orderId)
+        && data.status == 'new'
+        && data.createdAt == request.time
+        && (data.orderType == 'pickup' || ('address' in data && data.address.size() >= 5))
+        && (
+          (isSignedIn() && (!('ownerUid' in data) || data.ownerUid == request.auth.uid)) ||
+          (!isSignedIn() && !('ownerUid' in data))
+        );
+    }
+
+    function isValidOrderUpdate(data, orderId) {
+      return isValidOrderCommon(data, orderId)
+        && data.createdAt == existing().createdAt
+        && data.reference == existing().reference
+        && data.customerName == existing().customerName
+        && data.customerPhone == existing().customerPhone
+        && data.orderType == existing().orderType
+        && data.subtotal == existing().subtotal
+        && data.deliveryFee == existing().deliveryFee
+        && data.total == existing().total
+        && data.language == existing().language;
+    }
+
+    function isValidFavorites(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'itemIds', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'itemIds', 'updatedAt'])
+        && data.ownerUid == userId
+        && data.itemIds is list
+        && data.itemIds.size() <= 150
+        && (data.itemIds.size() == 0 || (data.itemIds[0] is string && data.itemIds[0].size() <= 128))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOrderStatusCommon(data, refId) {
+      return data.keys().hasAll([
+          'reference', 'orderId', 'status', 'orderType',
+          'itemCount', 'total', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'reference', 'orderId', 'status', 'orderType',
+          'itemCount', 'total', 'createdAt', 'updatedAt'
+        ])
+        && data.reference == refId
+        && isValidId(data.reference)
+        && isValidId(data.orderId)
+        && data.status in ['new', 'confirmed', 'completed', 'cancelled']
+        && data.orderType in ['delivery', 'pickup']
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 400
+        && data.total is number && data.total >= 0 && data.total <= 501000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOrderStatusCreate(data, refId) {
+      return isValidOrderStatusCommon(data, refId)
+        && data.status == 'new'
+        && data.createdAt == request.time;
+    }
+
+    function isValidOrderStatusUpdate(data, refId) {
+      return isValidOrderStatusCommon(data, refId)
+        && data.orderId == existing().orderId
+        && data.orderType == existing().orderType
+        && data.itemCount == existing().itemCount
+        && data.total == existing().total
+        && data.createdAt == existing().createdAt;
+    }
+
+    // ---------------------------------------------------------
+    // Public Connectivity Check (read-only single doc, no PII)
+    // ---------------------------------------------------------
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Restaurant Settings (Public Read, Admin Write)
+    // ---------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if settingId == 'restaurant';
+      allow list: if false;
+      allow create: if isAdmin() && settingId == 'restaurant' && isValidSettings(incoming());
+      allow update: if isAdmin() && settingId == 'restaurant' && isValidSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nameAr', 'nameEn', 'taglineAr', 'taglineEn', 'logoUrl',
+          'addressAr', 'addressEn', 'hoursAr', 'hoursEn',
+          'phone', 'secondaryPhone', 'whatsappNumber',
+          'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && settingId == 'restaurant';
+    }
+
+    // ---------------------------------------------------------
+    // Categories (Public Read, Admin Write)
+    // ---------------------------------------------------------
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming(), categoryId);
+      allow update: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming(), categoryId)
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nameAr', 'nameEn', 'noteAr', 'noteEn', 'imageUrl', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    // ---------------------------------------------------------
+    // Menu Items (Public Read, Admin Write)
+    // ---------------------------------------------------------
+    match /menuItems/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(itemId) && isValidMenuItem(incoming(), itemId)
+        && existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId));
+      allow update: if isAdmin() && isValidId(itemId) && isValidMenuItem(incoming(), itemId)
+        && incoming().id == existing().id
+        && existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'categoryId', 'nameAr', 'nameEn', 'descriptionAr', 'descriptionEn',
+          'price', 'variants', 'imageUrl', 'available', 'badges', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // ---------------------------------------------------------
+    // Orders (PII Protected: Public Create, Owner/Admin Read)
+    // ---------------------------------------------------------
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() || (isSignedIn() && 'ownerUid' in existing() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(orderId) && isValidOrderCreate(incoming(), orderId)
+        && existsAfter(/databases/$(database)/documents/orderStatus/$(incoming().reference));
+      allow update: if isAdmin() && isValidId(orderId) && isValidOrderUpdate(incoming(), orderId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // ---------------------------------------------------------
+    // Public Zero-PII Order Status Tracker (Exact Ref Get Only)
+    // ---------------------------------------------------------
+    match /orderStatus/{reference} {
+      allow get: if isValidId(reference);
+      allow list: if false;
+      allow create: if isValidId(reference) && isValidOrderStatusCreate(incoming(), reference)
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId));
+      allow update: if isAdmin() && isValidId(reference) && isValidOrderStatusUpdate(incoming(), reference)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(reference);
+    }
+
+    // ---------------------------------------------------------
+    // User Preferences / Favorites (Owner Only)
+    // ---------------------------------------------------------
+    match /users/{userId}/preferences/{docId} {
+      allow get: if docId == 'favorites' && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if docId == 'favorites' && isValidId(userId) && isOwner(userId)
+        && isValidFavorites(incoming(), userId);
+      allow update: if docId == 'favorites' && isValidId(userId) && isOwner(userId)
+        && isValidFavorites(incoming(), userId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['itemIds', 'updatedAt']);
+      allow delete: if docId == 'favorites' && isValidId(userId) && isOwner(userId);
+    }
+
+    // ---------------------------------------------------------
+    // Admin Verification Gate (Single Owner Read-Only Probe)
+    // ---------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isAdmin() && isOwner(adminUid);
+      allow list, create, update, delete: if false;
+    }
+  }
+}

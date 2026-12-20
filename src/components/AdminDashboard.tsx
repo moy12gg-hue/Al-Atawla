@@ -3,7 +3,10 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Database,
   Download,
+  Eye,
+  EyeOff,
   ImagePlus,
   LayoutDashboard,
   LogOut,
@@ -16,6 +19,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type {
   Category,
   ItemBadge,
@@ -28,24 +32,36 @@ import type {
 } from '../types';
 import { formatCurrency, strings } from '../lib/i18n';
 import { IMG_GRILLS } from '../data/seedMenu';
+import { compressImageFile } from '../lib/firebaseDb';
+import { isQuotaExceededError } from '../lib/firebase';
 import { BrandLogo } from './BrandLogo';
 
 interface AdminDashboardProps {
   lang: Language;
-  authenticated: boolean;
+  authReady: boolean;
+  user: User | null;
+  isAdmin: boolean;
+  isDbEmpty: boolean;
   categories: Category[];
   items: MenuItem[];
   orders: OrderRecord[];
   settings: RestaurantSettings;
-  onLogin: () => void;
-  onLogout: () => void;
+  onGoogleLogin: () => Promise<void>;
+  onEmailPasswordLogin: (email: string, password: string) => Promise<void>;
+  onLogout: () => Promise<void>;
   onExit: () => void;
   onToggleLang: () => void;
-  onSaveCategories: (cats: Category[]) => void;
-  onSaveItems: (items: MenuItem[]) => void;
-  onSaveOrders: (orders: OrderRecord[]) => void;
-  onSaveSettings: (settings: RestaurantSettings) => void;
-  onResetDefaults: () => void;
+  onSeedDatabase: () => Promise<void>;
+  onUpsertCategory: (cat: Category) => Promise<void>;
+  onDeleteCategory: (catId: string) => Promise<void>;
+  onReorderCategories: (cats: Category[]) => Promise<void>;
+  onUpsertItem: (item: MenuItem) => Promise<void>;
+  onDeleteItem: (itemId: string) => Promise<void>;
+  onToggleItemAvailable: (item: MenuItem, available: boolean) => Promise<void>;
+  onSwapItemOrder: (a: MenuItem, b: MenuItem) => Promise<void>;
+  onUpdateOrderStatus: (orderId: string, reference: string, status: OrderStatus) => Promise<void>;
+  onSaveSettings: (settings: RestaurantSettings) => Promise<void>;
+  onResetDefaults: () => Promise<void>;
 }
 
 type AdminTab = 'overview' | 'orders' | 'items' | 'categories' | 'settings';
@@ -57,64 +73,152 @@ const STATUS_STYLES: Record<OrderStatus, string> = {
   cancelled: 'text-red-300 border-red-400/35 bg-red-500/10',
 };
 
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
+function normalizeNumericInput(raw: string): string {
+  const ascii = raw
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٫،,]/g, '.')
+    .replace(/[^\d.]/g, '');
+  const dotIdx = ascii.indexOf('.');
+  if (dotIdx === -1) return ascii;
+  return ascii.slice(0, dotIdx + 1) + ascii.slice(dotIdx + 1).replace(/\./g, '');
+}
+
+function parsePriceValue(raw: string, max = 50000): number {
+  const cleaned = normalizeNumericInput(raw);
+  const parsed = Number.parseFloat(cleaned);
+  if (!Number.isFinite(parsed) || parsed < 0) return 0;
+  return Math.min(max, Math.round(parsed * 100) / 100);
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   lang,
-  authenticated,
+  authReady,
+  user,
+  isAdmin,
+  isDbEmpty,
   categories,
   items,
   orders,
   settings,
-  onLogin,
+  onGoogleLogin,
+  onEmailPasswordLogin,
   onLogout,
   onExit,
   onToggleLang,
-  onSaveCategories,
-  onSaveItems,
-  onSaveOrders,
+  onSeedDatabase,
+  onUpsertCategory,
+  onDeleteCategory,
+  onReorderCategories,
+  onUpsertItem,
+  onDeleteItem,
+  onToggleItemAvailable,
+  onSwapItemOrder,
+  onUpdateOrderStatus,
   onSaveSettings,
   onResetDefaults,
 }) => {
   const t = strings[lang];
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
   const [itemSearch, setItemSearch] = useState('');
   const [itemCatFilter, setItemCatFilter] = useState<string>('all');
   const [toast, setToast] = useState('');
+  const [errorToast, setErrorToast] = useState('');
 
   // Editors
   const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
+  const [itemPriceInput, setItemPriceInput] = useState<string>('');
+  const [variantPriceInputs, setVariantPriceInputs] = useState<Record<string, string>>({});
   const [editingCat, setEditingCat] = useState<Category | null>(null);
   const [draftSettings, setDraftSettings] = useState<RestaurantSettings>(settings);
+  const [deliveryFeeInput, setDeliveryFeeInput] = useState<string>(() => String(settings.deliveryFee));
 
   const showToast = (msg: string) => {
+    setErrorToast('');
     setToast(msg);
     window.setTimeout(() => setToast(''), 2200);
   };
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const showError = (err: unknown) => {
+    const msg = isQuotaExceededError(err)
+      ? lang === 'ar'
+        ? 'تم تجاوز الحصة اليومية لقاعدة البيانات مؤقتاً.'
+        : 'Database daily quota exceeded. Try again tomorrow.'
+      : lang === 'ar'
+      ? 'حدث خطأ أثناء الحفظ في قاعدة البيانات.'
+      : 'Failed to save changes to Firestore.';
+    setToast('');
+    setErrorToast(msg);
+    window.setTimeout(() => setErrorToast(''), 3500);
+  };
+
+  const handleEmailPasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (
-      email.trim().toLowerCase() === 'admin@alatawla.com' &&
-      password === 'atawla2026'
-    ) {
-      setLoginError('');
-      onLogin();
+    const cleanEmail = loginEmail.trim();
+    if (!cleanEmail || !loginPassword) {
+      setLoginError(
+        lang === 'ar'
+          ? 'يرجى إدخال اسم المستخدم (البريد الإلكتروني) وكلمة المرور.'
+          : 'Please enter your email and password.'
+      );
       return;
     }
-    setLoginError(t.invalidCredentials);
+    setSigningIn(true);
+    setLoginError('');
+    try {
+      await onEmailPasswordLogin(cleanEmail, loginPassword);
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'auth/operation-not-allowed') {
+        setLoginError(
+          lang === 'ar'
+            ? 'فعّل خيار Email/Password من Firebase Console → Authentication → Sign-in method أولاً.'
+            : 'Enable Email/Password in Firebase Console → Authentication → Sign-in method first.'
+        );
+      } else if (code === 'auth/invalid-email') {
+        setLoginError(
+          lang === 'ar' ? 'صيغة البريد الإلكتروني غير صحيحة.' : 'Invalid email address format.'
+        );
+      } else if (code === 'auth/too-many-requests') {
+        setLoginError(
+          lang === 'ar'
+            ? 'محاولات كثيرة خاطئة، انتظر قليلاً ثم حاول مرة أخرى.'
+            : 'Too many failed attempts. Please wait and try again.'
+        );
+      } else {
+        setLoginError(
+          lang === 'ar'
+            ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.'
+            : 'Invalid email or password.'
+        );
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    setLoginError('');
+    try {
+      await onGoogleLogin();
+    } catch {
+      setLoginError(t.invalidCredentials);
+    } finally {
+      setSigningIn(false);
+    }
   };
 
   const stats = useMemo(() => {
@@ -152,7 +256,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return { today, week, revenue, topItems };
   }, [orders]);
 
-  if (!authenticated) {
+  if (!authReady) {
+    return (
+      <div className="min-h-dvh bg-[#0A0A0A] text-[#F5F2EA] flex items-center justify-center p-4">
+        <p className="text-sm text-[#F2D675]">{lang === 'ar' ? 'جاري التحقق...' : 'Loading...'}</p>
+      </div>
+    );
+  }
+
+  if (!user || !isAdmin) {
     return (
       <div className="min-h-dvh bg-[#0A0A0A] text-[#F5F2EA] flex flex-col items-center justify-center p-4">
         <div className="w-full max-w-md rounded-3xl border gold-border bg-[#121212] p-6 sm:p-8 shadow-2xl space-y-6">
@@ -161,53 +273,95 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <BrandLogo settings={settings} lang={lang} size="md" />
             </div>
             <h1 className="text-xl font-bold text-[#F2D675]">{t.adminLoginTitle}</h1>
-            <p className="text-sm text-[#F5F2EA]/65">{t.adminLoginSubtitle}</p>
+            <p className="text-sm text-[#F5F2EA]/65 leading-relaxed">{t.adminLoginSubtitle}</p>
           </div>
 
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="admin-email" className="block text-sm font-medium mb-1.5">
-                {t.email}
-              </label>
-              <input
-                id="admin-email"
-                type="email"
-                dir="ltr"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                className="w-full rounded-xl border border-white/10 bg-[#191815] px-3.5 py-2.5 text-sm text-[#F5F2EA] focus:border-[#D4AF37]/60 focus:outline-none min-h-[44px] text-start"
-              />
+          {user && !isAdmin ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-red-400/35 bg-red-500/10 p-4 text-sm text-red-200 leading-relaxed space-y-1">
+                <p className="font-semibold" dir="ltr">{user.email}</p>
+                <p className="text-xs text-red-200/85">{t.unauthorizedAdmin}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void onLogout()}
+                className="w-full rounded-xl border border-white/15 py-3 text-sm font-semibold text-[#F5F2EA] hover:bg-white/5 cursor-pointer min-h-[46px]"
+              >
+                {t.signOut}
+              </button>
             </div>
+          ) : (
+            <div className="space-y-4">
+              <form onSubmit={(e) => void handleEmailPasswordSignIn(e)} className="space-y-3.5">
+                <label className="block space-y-1.5 text-xs font-medium text-[#F5F2EA]/80">
+                  <span>{lang === 'ar' ? 'اسم المستخدم (البريد الإلكتروني)' : 'Email / Username'}</span>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    required
+                    autoComplete="username"
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    placeholder="owner@example.com"
+                    className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-3 text-base sm:text-sm text-[#F5F2EA] text-start placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none min-h-[46px]"
+                  />
+                </label>
 
-            <div>
-              <label htmlFor="admin-password" className="block text-sm font-medium mb-1.5">
-                {t.password}
-              </label>
-              <input
-                id="admin-password"
-                type="password"
-                dir="ltr"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                className="w-full rounded-xl border border-white/10 bg-[#191815] px-3.5 py-2.5 text-sm text-[#F5F2EA] focus:border-[#D4AF37]/60 focus:outline-none min-h-[44px] text-start"
-              />
+                <label className="block space-y-1.5 text-xs font-medium text-[#F5F2EA]/80">
+                  <span>{lang === 'ar' ? 'كلمة المرور' : 'Password'}</span>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      dir="ltr"
+                      required
+                      autoComplete="current-password"
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-xl border border-white/10 bg-[#181715] py-3 ps-3.5 pe-11 text-base sm:text-sm text-[#F5F2EA] text-start placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none min-h-[46px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute end-1.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-lg text-[#F5F2EA]/60 hover:text-[#F2D675] cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </label>
+
+                {loginError && (
+                  <p className="rounded-xl border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs text-red-300 text-center leading-relaxed">
+                    {loginError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={signingIn}
+                  className="w-full rounded-xl gold-gradient-bg py-3.5 text-sm font-bold text-[#0A0A0A] hover:brightness-105 disabled:opacity-65 cursor-pointer min-h-[48px]"
+                >
+                  {signingIn ? t.signingIn : lang === 'ar' ? 'تسجيل الدخول' : 'Sign In'}
+                </button>
+              </form>
+
+              <div className="flex items-center gap-3 text-[11px] text-[#F5F2EA]/40">
+                <span className="h-px flex-1 bg-white/10" aria-hidden="true" />
+                <span>{lang === 'ar' ? 'أو' : 'or'}</span>
+                <span className="h-px flex-1 bg-white/10" aria-hidden="true" />
+              </div>
+
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full rounded-xl border border-white/15 bg-[#181715] py-3 text-sm font-semibold text-[#F5F2EA] hover:border-[#D4AF37]/50 hover:text-[#F2D675] disabled:opacity-65 cursor-pointer min-h-[46px] transition-colors"
+              >
+                {t.signInWithGoogle}
+              </button>
             </div>
-
-            {loginError && <p className="text-xs text-red-400">{loginError}</p>}
-
-            <button
-              type="submit"
-              className="w-full rounded-xl gold-gradient-bg py-3 text-sm font-bold text-[#0A0A0A] hover:brightness-105 cursor-pointer min-h-[46px]"
-            >
-              {t.signIn}
-            </button>
-          </form>
-
-          <p className="rounded-xl border border-white/10 bg-[#171612] p-3 text-xs leading-relaxed text-[#F5F2EA]/60">
-            {t.adminDemoNote}
-          </p>
+          )}
 
           <div className="flex items-center justify-between text-xs text-[#F5F2EA]/65 pt-1">
             <button
@@ -244,52 +398,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return matchCat && matchQ;
   });
 
-  const handleSaveItemForm = (e: React.FormEvent) => {
+  const handleSaveItemForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingItem) return;
-    const cleanedVariants = (editingItem.variants ?? []).filter(
-      (v) => v.labelAr.trim() || v.labelEn.trim()
-    );
+    if (!editingItem || busy) return;
+    const cleanedVariants = (editingItem.variants ?? [])
+      .filter((v) => v.labelAr.trim() || v.labelEn.trim())
+      .map((v) => ({
+        ...v,
+        price: parsePriceValue(variantPriceInputs[v.id] ?? String(v.price)),
+      }));
     const nextItem: MenuItem = {
       ...editingItem,
       variants: cleanedVariants.length > 0 ? cleanedVariants : undefined,
-      price: Number(editingItem.price) || 0,
+      price: parsePriceValue(itemPriceInput),
     };
 
-    const exists = items.some((i) => i.id === nextItem.id);
-    const updated = exists
-      ? items.map((i) => (i.id === nextItem.id ? nextItem : i))
-      : [...items, nextItem];
-
-    onSaveItems(updated);
-    setEditingItem(null);
-    showToast(t.savedSuccess);
+    setBusy(true);
+    try {
+      await onUpsertItem(nextItem);
+      setEditingItem(null);
+      showToast(t.savedSuccess);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleMoveItem = (id: string, dir: -1 | 1) => {
+  const handleMoveItem = async (id: string, dir: -1 | 1) => {
     const sorted = [...items].sort((a, b) => a.sortOrder - b.sortOrder);
     const idx = sorted.findIndex((i) => i.id === id);
     const swapIdx = idx + dir;
     if (idx < 0 || swapIdx < 0 || swapIdx >= sorted.length) return;
-    const tempOrder = sorted[idx].sortOrder;
-    sorted[idx] = { ...sorted[idx], sortOrder: sorted[swapIdx].sortOrder };
-    sorted[swapIdx] = { ...sorted[swapIdx], sortOrder: tempOrder };
-    onSaveItems(sorted.sort((a, b) => a.sortOrder - b.sortOrder));
+    try {
+      await onSwapItemOrder(sorted[idx], sorted[swapIdx]);
+    } catch (err) {
+      showError(err);
+    }
   };
 
-  const handleSaveCatForm = (e: React.FormEvent) => {
+  const handleSaveCatForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingCat) return;
-    const exists = categories.some((c) => c.id === editingCat.id);
-    const updated = exists
-      ? categories.map((c) => (c.id === editingCat.id ? editingCat : c))
-      : [...categories, editingCat];
-    onSaveCategories(updated);
-    setEditingCat(null);
-    showToast(t.savedSuccess);
+    if (!editingCat || busy) return;
+    setBusy(true);
+    try {
+      await onUpsertCategory(editingCat);
+      setEditingCat(null);
+      showToast(t.savedSuccess);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleMoveCat = (id: string, dir: -1 | 1) => {
+  const handleMoveCat = async (id: string, dir: -1 | 1) => {
     const sorted = [...categories].sort((a, b) => a.sortOrder - b.sortOrder);
     const idx = sorted.findIndex((c) => c.id === id);
     const swapIdx = idx + dir;
@@ -297,7 +460,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const copy = [...sorted];
     const [moved] = copy.splice(idx, 1);
     copy.splice(swapIdx, 0, moved);
-    onSaveCategories(copy.map((c, i) => ({ ...c, sortOrder: i + 1 })));
+    try {
+      await onReorderCategories(copy.map((c, i) => ({ ...c, sortOrder: i + 1 })));
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleSeedClick = async () => {
+    setSeeding(true);
+    try {
+      await onSeedDatabase();
+      showToast(t.savedSuccess);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSeeding(false);
+    }
   };
 
   const handleExportJson = () => {
@@ -372,7 +551,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               type="button"
               onClick={() => {
                 setTab(item.id);
-                if (item.id === 'settings') setDraftSettings(settings);
+                if (item.id === 'settings') {
+                  setDraftSettings(settings);
+                  setDeliveryFeeInput(String(settings.deliveryFee));
+                }
               }}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer min-h-[40px] ${
                 tab === item.id
@@ -393,7 +575,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-6 sm:py-8">
+      {errorToast && (
+        <div className="fixed top-20 end-4 z-50 rounded-xl border border-red-400/40 bg-[#231212] px-4 py-2.5 text-sm font-medium text-red-200 shadow-lg">
+          {errorToast}
+        </div>
+      )}
+
+      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {isDbEmpty && (
+          <div className="rounded-2xl border gold-border-strong bg-[#16140E] p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-[#F2D675] font-bold text-sm">
+                <Database className="h-4 w-4" />
+                <span>{t.dbNotSeededTitle}</span>
+              </div>
+              <p className="text-xs text-[#F5F2EA]/70">{t.dbNotSeededDesc}</p>
+            </div>
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={() => void handleSeedClick()}
+              className="rounded-xl gold-gradient-bg px-5 py-2.5 text-sm font-bold text-[#0A0A0A] disabled:opacity-60 cursor-pointer shrink-0 min-h-[42px]"
+            >
+              {seeding ? t.seedingDb : t.seedDbButton}
+            </button>
+          </div>
+        )}
         {tab === 'overview' && (
           <div className="space-y-8">
             <div className="grid gap-4 sm:grid-cols-3">
@@ -497,14 +704,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <select
                           aria-label={statusLabel(order.status)}
                           value={order.status}
-                          onChange={(e) => {
-                            const updated = orders.map((o) =>
-                              o.id === order.id
-                                ? { ...o, status: e.target.value as OrderStatus }
-                                : o
-                            );
-                            onSaveOrders(updated);
-                            showToast(t.savedSuccess);
+                          onChange={async (e) => {
+                            const nextStatus = e.target.value as OrderStatus;
+                            try {
+                              await onUpdateOrderStatus(order.id, order.reference, nextStatus);
+                              showToast(t.savedSuccess);
+                            } catch (err) {
+                              showError(err);
+                            }
                           }}
                           className="rounded-lg border border-white/15 bg-[#181715] px-2.5 py-1.5 text-xs text-[#F5F2EA]"
                         >
@@ -569,7 +776,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
                   setEditingItem({
                     id: `item-${Date.now()}`,
                     categoryId: categories[0]?.id ?? 'grills',
@@ -577,13 +784,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     nameEn: '',
                     descriptionAr: '',
                     descriptionEn: '',
-                    price: 50,
+                    price: 0,
                     imageUrl: IMG_GRILLS,
                     available: true,
                     badges: [],
                     sortOrder: items.length + 1,
-                  })
-                }
+                  });
+                  setItemPriceInput('');
+                  setVariantPriceInputs({});
+                }}
                 className="inline-flex items-center justify-center gap-2 rounded-xl gold-gradient-bg px-4 py-2.5 text-sm font-bold text-[#0A0A0A] cursor-pointer min-h-[42px] shrink-0"
               >
                 <Plus className="h-4 w-4" />
@@ -621,12 +830,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => {
-                          onSaveItems(
-                            items.map((i) =>
-                              i.id === item.id ? { ...i, available: !i.available } : i
-                            )
-                          );
+                        onClick={async () => {
+                          try {
+                            await onToggleItemAvailable(item, !item.available);
+                          } catch (err) {
+                            showError(err);
+                          }
                         }}
                         className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
                           item.available
@@ -654,16 +863,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setEditingItem({ ...item, variants: item.variants ? [...item.variants] : [] })}
+                        onClick={() => {
+                          const vars = item.variants ? [...item.variants] : [];
+                          const priceMap: Record<string, string> = {};
+                          for (const v of vars) {
+                            priceMap[v.id] = String(v.price);
+                          }
+                          setEditingItem({ ...item, variants: vars });
+                          setItemPriceInput(String(item.price));
+                          setVariantPriceInputs(priceMap);
+                        }}
                         className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs hover:border-[#D4AF37]/50 hover:text-[#F2D675] cursor-pointer"
                       >
                         {t.edit}
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          onSaveItems(items.filter((i) => i.id !== item.id));
-                          showToast(t.savedSuccess);
+                        onClick={async () => {
+                          try {
+                            await onDeleteItem(item.id);
+                            showToast(t.savedSuccess);
+                          } catch (err) {
+                            showError(err);
+                          }
                         }}
                         aria-label={t.delete}
                         className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-red-400/80 hover:bg-red-500/10 cursor-pointer"
@@ -736,9 +958,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          onSaveCategories(categories.filter((c) => c.id !== cat.id));
-                          showToast(t.savedSuccess);
+                        onClick={async () => {
+                          try {
+                            await onDeleteCategory(cat.id);
+                            showToast(t.savedSuccess);
+                          } catch (err) {
+                            showError(err);
+                          }
                         }}
                         className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-red-400 hover:bg-red-500/10 cursor-pointer"
                       >
@@ -753,10 +979,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {tab === 'settings' && (
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              onSaveSettings(draftSettings);
-              showToast(t.savedSuccess);
+              try {
+                await onSaveSettings({
+                  ...draftSettings,
+                  deliveryFee: parsePriceValue(deliveryFeeInput, 1000),
+                });
+                showToast(t.savedSuccess);
+              } catch (err) {
+                showError(err);
+              }
             }}
             className="max-w-2xl space-y-5 rounded-2xl border border-white/10 bg-[#121212] p-5 sm:p-6"
           >
@@ -834,13 +1067,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <label className="space-y-1.5 text-sm">
                 <span>رسوم التوصيل (ج.م)</span>
                 <input
-                  type="number"
-                  min={0}
-                  value={draftSettings.deliveryFee}
-                  onChange={(e) =>
-                    setDraftSettings({ ...draftSettings, deliveryFee: Number(e.target.value) || 0 })
-                  }
-                  className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm tabular-nums"
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  placeholder="0"
+                  value={deliveryFeeInput}
+                  onChange={(e) => setDeliveryFeeInput(normalizeNumericInput(e.target.value))}
+                  className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm text-start tabular-nums"
                 />
               </label>
               <label className="space-y-1.5 text-sm sm:col-span-2">
@@ -902,8 +1135,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (!file) return;
-                        const dataUrl = await fileToDataUrl(file);
-                        setDraftSettings({ ...draftSettings, logoUrl: dataUrl });
+                        try {
+                          const dataUrl = await compressImageFile(file, 480, 0.8);
+                          setDraftSettings({ ...draftSettings, logoUrl: dataUrl });
+                        } catch (err) {
+                          showError(err);
+                        }
                       }}
                     />
                   </label>
@@ -938,9 +1175,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onResetDefaults();
-                    showToast(t.savedSuccess);
+                  onClick={async () => {
+                    try {
+                      await onResetDefaults();
+                      showToast(t.savedSuccess);
+                    } catch (err) {
+                      showError(err);
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-red-400/30 px-3.5 py-2 text-xs font-medium text-red-300 hover:bg-red-500/10 cursor-pointer min-h-[40px]"
                 >
@@ -999,14 +1240,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </select>
               <input
                 required
-                type="number"
-                min={0}
+                type="text"
+                inputMode="decimal"
+                dir="ltr"
                 placeholder="السعر (EGP)"
-                value={editingItem.price}
-                onChange={(e) =>
-                  setEditingItem({ ...editingItem, price: Number(e.target.value) || 0 })
-                }
-                className="rounded-xl border border-white/10 bg-[#181715] px-3 py-2.5 text-sm tabular-nums"
+                value={itemPriceInput}
+                onChange={(e) => {
+                  const normalized = normalizeNumericInput(e.target.value);
+                  setItemPriceInput(normalized);
+                  setEditingItem({
+                    ...editingItem,
+                    price: parsePriceValue(normalized),
+                  });
+                }}
+                className="rounded-xl border border-white/10 bg-[#181715] px-3 py-2.5 text-sm text-start tabular-nums"
               />
               <textarea
                 rows={2}
@@ -1034,11 +1281,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const newId = `v-${Date.now()}`;
                     const next: ItemVariant[] = [
                       ...(editingItem.variants ?? []),
-                      { id: `v-${Date.now()}`, labelAr: '', labelEn: '', price: editingItem.price },
+                      {
+                        id: newId,
+                        labelAr: '',
+                        labelEn: '',
+                        price: parsePriceValue(itemPriceInput),
+                      },
                     ];
                     setEditingItem({ ...editingItem, variants: next });
+                    setVariantPriceInputs((prev) => ({ ...prev, [newId]: itemPriceInput }));
                   }}
                   className="text-xs text-[#D4AF37] hover:underline cursor-pointer"
                 >
@@ -1068,21 +1322,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="col-span-4 rounded-lg border border-white/10 bg-[#181715] px-2.5 py-2 text-xs"
                   />
                   <input
-                    type="number"
-                    min={0}
-                    value={v.price}
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    placeholder="0"
+                    value={variantPriceInputs[v.id] ?? String(v.price)}
                     onChange={(e) => {
+                      const normalized = normalizeNumericInput(e.target.value);
+                      setVariantPriceInputs((prev) => ({ ...prev, [v.id]: normalized }));
                       const next = [...(editingItem.variants ?? [])];
-                      next[i] = { ...v, price: Number(e.target.value) || 0 };
+                      next[i] = { ...v, price: parsePriceValue(normalized) };
                       setEditingItem({ ...editingItem, variants: next });
                     }}
-                    className="col-span-3 rounded-lg border border-white/10 bg-[#181715] px-2 py-2 text-xs tabular-nums"
+                    className="col-span-3 rounded-lg border border-white/10 bg-[#181715] px-2 py-2 text-xs text-start tabular-nums"
                   />
                   <button
                     type="button"
                     onClick={() => {
                       const next = (editingItem.variants ?? []).filter((_, idx) => idx !== i);
                       setEditingItem({ ...editingItem, variants: next });
+                      setVariantPriceInputs((prev) => {
+                        const copy = { ...prev };
+                        delete copy[v.id];
+                        return copy;
+                      });
                     }}
                     className="col-span-1 flex items-center justify-center text-red-400 cursor-pointer"
                   >
@@ -1133,8 +1396,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
-                    const dataUrl = await fileToDataUrl(file);
-                    setEditingItem({ ...editingItem, imageUrl: dataUrl });
+                    try {
+                      const dataUrl = await compressImageFile(file, 640, 0.78);
+                      setEditingItem({ ...editingItem, imageUrl: dataUrl });
+                    } catch (err) {
+                      showError(err);
+                    }
                   }}
                 />
               </label>

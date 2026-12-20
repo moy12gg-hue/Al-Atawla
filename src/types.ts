@@ -68,6 +68,17 @@ export interface OrderRecord {
   createdAt: string;
 }
 
+export interface OrderStatusTracker {
+  reference: string;
+  orderId: string;
+  status: OrderStatus;
+  orderType: OrderType;
+  itemCount: number;
+  total: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RestaurantSettings {
   nameAr: string;
   nameEn: string;

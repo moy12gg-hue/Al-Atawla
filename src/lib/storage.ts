@@ -136,7 +136,7 @@ const KEYS = {
   settings: 'atawla_settings_v1',
   orders: 'atawla_orders_v1',
   favorites: 'atawla_favorites_v1',
-  adminSession: 'atawla_admin_session_v1',
+  trackedOrders: 'atawla_tracked_orders_v1',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -239,12 +239,15 @@ export const storage = {
     writeJson(KEYS.favorites, ids);
   },
 
-  getAdminAuthenticated(): boolean {
-    return sessionStorage.getItem(KEYS.adminSession) === '1';
+  getTrackedOrderRefs(): string[] {
+    return readJson<string[]>(KEYS.trackedOrders, []);
   },
-  setAdminAuthenticated(val: boolean): void {
-    if (val) sessionStorage.setItem(KEYS.adminSession, '1');
-    else sessionStorage.removeItem(KEYS.adminSession);
+  addTrackedOrderRef(reference: string): string[] {
+    const clean = reference.trim().toUpperCase().replace(/^#/, '');
+    if (!clean) return this.getTrackedOrderRefs();
+    const next = [clean, ...this.getTrackedOrderRefs().filter((r) => r !== clean)].slice(0, 5);
+    writeJson(KEYS.trackedOrders, next);
+    return next;
   },
 
   resetMenuDefaults(): {
