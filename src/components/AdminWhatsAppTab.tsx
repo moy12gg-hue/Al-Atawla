@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Server,
   ShieldAlert,
   Square,
   Trash2,
@@ -22,6 +23,8 @@ import {
 } from 'lucide-react';
 import type { Language, OrderRecord, RestaurantSettings } from '../types';
 import {
+  getWaServerUrl,
+  setWaServerUrl,
   whatsappApi,
   type WaMessageLog,
   type WaRecipient,
@@ -154,6 +157,9 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(() => getWaServerUrl());
+  const [savedServerUrl, setSavedServerUrl] = useState(() => getWaServerUrl());
 
   // Bulk sender form
   const [recipientSource, setRecipientSource] = useState<'all_orders' | 'today_orders' | 'custom'>(
@@ -177,7 +183,9 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
   const fetchLogs = useCallback(async () => {
     try {
       const res = await whatsappApi.getLogs(user, 150);
-      setLogs(res.logs);
+      if (Array.isArray(res?.logs)) {
+        setLogs(res.logs);
+      }
     } catch {
       // handled silently during background poll
     }
@@ -186,21 +194,58 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
   const fetchStatus = useCallback(async () => {
     try {
       const next = await whatsappApi.getStatus(user);
+      if (!next || typeof next !== 'object' || typeof next.logCount !== 'number') {
+        throw new Error(
+          isAr
+            ? 'السيرفر لم يُرجِع بيانات خدمة الواتساب بشكل صحيح. تأكد من تشغيل سيرفر Node.js أو أضف رابط السيرفر.'
+            : 'Invalid WhatsApp server response. Check your Node.js server URL.'
+        );
+      }
       setStatus(next);
       setApiError(null);
 
-      const sig = `${next.logCount}:${next.failedCount}:${next.campaign.processed}`;
+      const sig = `${next.logCount}:${next.failedCount ?? 0}:${next.campaign?.processed ?? 0}`;
       if (sig !== lastLogSigRef.current) {
         lastLogSigRef.current = sig;
         void fetchLogs();
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : isAr ? 'تعذر الاتصال بالخادم.' : 'Server unavailable.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'تعذر الاتصال بسيرفر الواتساب.'
+          : 'Server unavailable.';
       setApiError(msg);
     } finally {
       setLoadingInitial(false);
     }
   }, [user, fetchLogs, isAr]);
+
+  const handleSaveServerUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const normalized = setWaServerUrl(serverUrlInput);
+      setServerUrlInput(normalized);
+      setSavedServerUrl(normalized);
+      setApiError(null);
+      setShowServerConfig(false);
+      lastLogSigRef.current = '';
+      void fetchStatus();
+      void fetchLogs();
+      onShowToast(
+        normalized
+          ? isAr
+            ? 'تم حفظ رابط سيرفر الواتساب وجاري الاتصال...'
+            : 'Server URL saved — connecting...'
+          : isAr
+          ? 'تم الرجوع للرابط الافتراضي'
+          : 'Reset to default same-origin URL'
+      );
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : isAr ? 'رابط غير صحيح' : 'Invalid URL');
+    }
+  };
 
   useEffect(() => {
     void fetchStatus();
@@ -434,21 +479,73 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Server warning if backend routes unreachable (e.g., static-only host) */}
-      {apiError && (
-        <div className="rounded-2xl border border-amber-400/45 bg-amber-500/10 p-4 flex items-start gap-3 text-xs sm:text-sm text-amber-100 leading-relaxed">
-          <AlertTriangle className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-bold text-amber-200">
-              {isAr ? 'تعذر التواصل مع خدمة الواتساب التلقائي' : 'Automated WhatsApp API unreachable'}
-            </p>
-            <p className="text-amber-100/85">{apiError}</p>
-            <p className="text-[11px] text-amber-200/70">
+      {/* Server connection error & optional remote Node.js URL setup */}
+      {(apiError || showServerConfig) && (
+        <div className="rounded-2xl border border-amber-400/45 bg-amber-500/10 p-4 sm:p-5 space-y-3.5 text-xs sm:text-sm text-amber-100 leading-relaxed">
+          {apiError && (
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-bold text-amber-200">
+                  {isAr ? 'تعذر التواصل مع خدمة الواتساب التلقائي' : 'Automated WhatsApp API unreachable'}
+                </p>
+                <p className="text-amber-100/90">{apiError}</p>
+              </div>
+            </div>
+          )}
+
+          <form
+            onSubmit={handleSaveServerUrl}
+            className="rounded-xl border border-white/10 bg-[#121212]/90 p-3.5 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#F2D675]">
+                <Server className="h-3.5 w-3.5" />
+                <span>
+                  {isAr
+                    ? 'رابط سيرفر الواتساب (اختياري — للاستضافة الثابتة)'
+                    : 'WhatsApp Node Server URL (optional)'}
+                </span>
+              </label>
+              {savedServerUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWaServerUrl('');
+                    setServerUrlInput('');
+                    setSavedServerUrl('');
+                    setApiError(null);
+                    lastLogSigRef.current = '';
+                    void fetchStatus();
+                  }}
+                  className="text-[11px] text-amber-200/80 hover:text-amber-100 underline cursor-pointer"
+                >
+                  {isAr ? 'الرجوع للافتراضي' : 'Reset'}
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-[#F5F2EA]/65">
               {isAr
-                ? 'ملاحظة: خدمة Baileys تحتاج سيرفر Node.js شغّال باستمرار (لا تعمل على الاستضافة الثابتة فقط مثل Cloudflare Pages).'
-                : 'Note: Baileys requires a persistent Node.js server (not static-only hosts like Cloudflare Pages).'}
+                ? 'لو فاتح الموقع من استضافة ثابتة زي Cloudflare Pages، شغّل ملف السيرفر (server.ts) على جهازك أو VPS وحط رابط السيرفر هنا. ولو فاتح من نفس السيرفر سيبه فاضي.'
+                : 'If opening from static hosting (like Cloudflare Pages), run server.ts on your PC or VPS and paste its URL here. Leave blank for same-origin.'}
             </p>
-          </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                dir="ltr"
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+                placeholder="https://your-node-server.example.com"
+                className="flex-1 rounded-xl border border-white/15 bg-[#181715] px-3 py-2 text-xs sm:text-sm text-[#F5F2EA] text-start placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-xl gold-gradient-bg px-4 py-2 text-xs font-bold text-[#0A0A0A] cursor-pointer shrink-0 min-h-[38px]"
+              >
+                {isAr ? 'حفظ واتصال' : 'Save & Connect'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -475,16 +572,32 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void fetchStatus()}
-            title={isAr ? 'تحديث الحالة' : 'Refresh'}
-            aria-label={isAr ? 'تحديث الحالة' : 'Refresh'}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#181715] px-3 py-2 text-xs text-[#F5F2EA]/80 hover:border-[#D4AF37]/45 hover:text-[#F2D675] cursor-pointer min-h-[38px]"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span>{isAr ? 'تحديث' : 'Refresh'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowServerConfig((prev) => !prev)}
+              title={isAr ? 'إعداد رابط السيرفر' : 'Server URL'}
+              aria-label={isAr ? 'إعداد رابط السيرفر' : 'Server URL'}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs cursor-pointer min-h-[38px] ${
+                savedServerUrl || showServerConfig
+                  ? 'border-[#D4AF37]/50 bg-[#D4AF37]/10 text-[#F2D675]'
+                  : 'border-white/15 bg-[#181715] text-[#F5F2EA]/75 hover:border-[#D4AF37]/45 hover:text-[#F2D675]'
+              }`}
+            >
+              <Server className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{isAr ? 'السيرفر' : 'Server'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void fetchStatus()}
+              title={isAr ? 'تحديث الحالة' : 'Refresh'}
+              aria-label={isAr ? 'تحديث الحالة' : 'Refresh'}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#181715] px-3 py-2 text-xs text-[#F5F2EA]/80 hover:border-[#D4AF37]/45 hover:text-[#F2D675] cursor-pointer min-h-[38px]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Status Info Row */}

@@ -4,8 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { requireAdminAuth } from './server/whatsappAuth';
-import { whatsappService, type WaRecipient } from './server/whatsappService';
+import { requireAdminAuth } from './server/whatsappAuth.ts';
+import { whatsappService, type WaRecipient } from './server/whatsappService.ts';
 
 dotenv.config();
 
@@ -23,6 +23,30 @@ async function startServer() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
   });
+
+  // Optional explicit CORS allowlist for connecting a separately hosted frontend (e.g. Cloudflare Pages)
+  const allowedOrigins = new Set(
+    (process.env.ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+  if (allowedOrigins.size > 0) {
+    app.use('/api/whatsapp', (req: Request, res: Response, next) => {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
+      if (origin && allowedOrigins.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+      }
+      next();
+    });
+  }
 
   // ------------------------------------------------------------------
   // Automated WhatsApp (Baileys) API — Admin Only (Firebase ID Token)
@@ -203,6 +227,9 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
+    app.use('/api', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'not_found', message: 'المسار المطلوب غير موجود.' });
+    });
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
