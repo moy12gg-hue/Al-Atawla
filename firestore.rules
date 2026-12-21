@@ -35,9 +35,27 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isValidEmailDocId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 160
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     // Single authorized restaurant owner account (verified email required)
     function isAdmin() {
       return isVerifiedEmail() && request.auth.token.email == 'nbhkhnvgjtg@gmail.com';
+    }
+
+    // Active cashier listed by lowercase verified email in /cashiers/{email}
+    function isCashier() {
+      return isVerifiedEmail()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/cashiers/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/cashiers/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isStaff() {
+      return isAdmin() || isCashier();
     }
 
     function isBoundedString(val, minLen, maxLen) {
@@ -51,6 +69,24 @@ service cloud.firestore {
     // ---------------------------------------------------------
     // Entity Validation Blueprints (verbatim from blueprint)
     // ---------------------------------------------------------
+    function isValidDeliveryZones(data) {
+      return !('deliveryZones' in data) || (
+        data.deliveryZones is list
+        && data.deliveryZones.size() <= 40
+        && (data.deliveryZones.size() == 0 || (
+          data.deliveryZones[0] is map
+          && data.deliveryZones[0].keys().hasAll(['id', 'nameAr', 'nameEn', 'fee'])
+          && data.deliveryZones[0].keys().hasOnly(['id', 'nameAr', 'nameEn', 'fee'])
+          && isValidId(data.deliveryZones[0].id)
+          && isBoundedString(data.deliveryZones[0].nameAr, 1, 80)
+          && isBoundedString(data.deliveryZones[0].nameEn, 1, 80)
+          && data.deliveryZones[0].fee is number
+          && data.deliveryZones[0].fee >= 0
+          && data.deliveryZones[0].fee <= 1000
+        ))
+      );
+    }
+
     function isValidSettings(data) {
       return data.keys().hasAll([
           'nameAr', 'nameEn', 'taglineAr', 'taglineEn',
@@ -63,7 +99,9 @@ service cloud.firestore {
           'addressAr', 'addressEn', 'hoursAr', 'hoursEn',
           'phone', 'secondaryPhone', 'whatsappNumber',
           'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn',
-          'isOpen', 'closedMessageAr', 'closedMessageEn', 'updatedAt'
+          'isOpen', 'closedMessageAr', 'closedMessageEn',
+          'autoWhatsappOnStatus', 'minOrderAmount',
+          'estimatedDeliveryAr', 'estimatedDeliveryEn', 'deliveryZones', 'updatedAt'
         ])
         && isBoundedString(data.nameAr, 1, 80)
         && isBoundedString(data.nameEn, 1, 80)
@@ -84,6 +122,11 @@ service cloud.firestore {
         && (!('isOpen' in data) || data.isOpen is bool)
         && isOptionalBoundedString(data, 'closedMessageAr', 240)
         && isOptionalBoundedString(data, 'closedMessageEn', 240)
+        && (!('autoWhatsappOnStatus' in data) || data.autoWhatsappOnStatus is bool)
+        && (!('minOrderAmount' in data) || (data.minOrderAmount is number && data.minOrderAmount >= 0 && data.minOrderAmount <= 50000))
+        && isOptionalBoundedString(data, 'estimatedDeliveryAr', 80)
+        && isOptionalBoundedString(data, 'estimatedDeliveryEn', 80)
+        && isValidDeliveryZones(data)
         && data.updatedAt == request.time;
     }
 
@@ -203,7 +246,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'reference', 'customerName', 'customerPhone',
-          'orderType', 'address', 'notes', 'items', 'subtotal',
+          'orderType', 'deliveryZone', 'address', 'notes', 'items', 'subtotal',
           'couponCode', 'discount', 'deliveryFee', 'total',
           'language', 'status', 'ownerUid', 'createdAt', 'updatedAt'
         ])
@@ -213,6 +256,7 @@ service cloud.firestore {
         && isBoundedString(data.customerName, 2, 120)
         && isBoundedString(data.customerPhone, 7, 25) && data.customerPhone.matches('^[0-9+\\-\\s()]+$')
         && data.orderType in ['delivery', 'pickup']
+        && isOptionalBoundedString(data, 'deliveryZone', 100)
         && isOptionalBoundedString(data, 'address', 300)
         && isOptionalBoundedString(data, 'notes', 500)
         && isOptionalBoundedString(data, 'couponCode', 40)
@@ -246,6 +290,7 @@ service cloud.firestore {
         && data.customerName == existing().customerName
         && data.customerPhone == existing().customerPhone
         && data.orderType == existing().orderType
+        && (!('deliveryZone' in existing()) || data.deliveryZone == existing().deliveryZone)
         && data.subtotal == existing().subtotal
         && (!('discount' in existing()) || data.discount == existing().discount)
         && (!('couponCode' in existing()) || data.couponCode == existing().couponCode)
@@ -367,6 +412,26 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidCashierCommon(data, emailId) {
+      return data.keys().hasAll(['email', 'name', 'active', 'addedAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'name', 'active', 'addedAt', 'updatedAt'])
+        && data.email == emailId
+        && isValidEmailDocId(emailId)
+        && isBoundedString(data.name, 1, 80)
+        && data.active is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCashierCreate(data, emailId) {
+      return isValidCashierCommon(data, emailId) && data.addedAt == request.time;
+    }
+
+    function isValidCashierUpdate(data, emailId) {
+      return isValidCashierCommon(data, emailId)
+        && data.email == existing().email
+        && data.addedAt == existing().addedAt;
+    }
+
     // ---------------------------------------------------------
     // Public Connectivity Check (read-only single doc, no PII)
     // ---------------------------------------------------------
@@ -388,7 +453,9 @@ service cloud.firestore {
           'addressAr', 'addressEn', 'hoursAr', 'hoursEn',
           'phone', 'secondaryPhone', 'whatsappNumber',
           'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn',
-          'isOpen', 'closedMessageAr', 'closedMessageEn', 'updatedAt'
+          'isOpen', 'closedMessageAr', 'closedMessageEn',
+          'autoWhatsappOnStatus', 'minOrderAmount',
+          'estimatedDeliveryAr', 'estimatedDeliveryEn', 'deliveryZones', 'updatedAt'
         ]);
       allow delete: if isAdmin() && settingId == 'restaurant';
     }
@@ -431,14 +498,14 @@ service cloud.firestore {
     // ---------------------------------------------------------
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && (
-        isAdmin() || (isSignedIn() && 'ownerUid' in existing() && existing().ownerUid == request.auth.uid)
+        isStaff() || (isSignedIn() && 'ownerUid' in existing() && existing().ownerUid == request.auth.uid)
       );
-      allow list: if isAdmin() || (
+      allow list: if isStaff() || (
         isSignedIn() && resource.data.ownerUid == request.auth.uid
       );
       allow create: if isValidId(orderId) && isValidOrderCreate(incoming(), orderId)
         && existsAfter(/databases/$(database)/documents/orderStatus/$(incoming().reference));
-      allow update: if isAdmin() && isValidId(orderId) && isValidOrderUpdate(incoming(), orderId)
+      allow update: if isStaff() && isValidId(orderId) && isValidOrderUpdate(incoming(), orderId)
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(orderId);
     }
@@ -451,7 +518,7 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isValidId(reference) && isValidOrderStatusCreate(incoming(), reference)
         && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId));
-      allow update: if isAdmin() && isValidId(reference) && isValidOrderStatusUpdate(incoming(), reference)
+      allow update: if isStaff() && isValidId(reference) && isValidOrderStatusUpdate(incoming(), reference)
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(reference);
     }
@@ -488,8 +555,8 @@ service cloud.firestore {
     // Saved Business Days / Shifts (Admin Only)
     // ---------------------------------------------------------
     match /dayShifts/{shiftId} {
-      allow get: if isValidId(shiftId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(shiftId) && isStaff();
+      allow list: if isStaff();
       allow create: if isAdmin() && isValidId(shiftId) && isValidDayShiftCreate(incoming(), shiftId);
       allow update: if isAdmin() && isValidId(shiftId) && isValidDayShiftUpdate(incoming(), shiftId)
         && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']);
@@ -509,6 +576,25 @@ service cloud.firestore {
           'type', 'value', 'minOrder', 'active', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(code);
+    }
+
+    // ---------------------------------------------------------
+    // Cashier Staff Allowlist (Self-Probe Get, Admin CRUD)
+    // ---------------------------------------------------------
+    match /cashiers/{email} {
+      allow get: if isValidEmailDocId(email) && (
+        isAdmin() || (
+          isVerifiedEmail()
+          && ('email' in request.auth.token)
+          && request.auth.token.email is string
+          && request.auth.token.email.lower() == email
+        )
+      );
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidEmailDocId(email) && isValidCashierCreate(incoming(), email);
+      allow update: if isAdmin() && isValidEmailDocId(email) && isValidCashierUpdate(incoming(), email)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidEmailDocId(email);
     }
 
     // ---------------------------------------------------------

@@ -1,17 +1,25 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
-import type { CartItem, Language, RestaurantSettings } from '../types';
+import type {
+  CartItem,
+  ItemVariant,
+  Language,
+  MenuItem,
+  RestaurantSettings,
+} from '../types';
 import { formatCurrency, strings } from '../lib/i18n';
 import { FoodImage } from './FoodImage';
 
 interface CartDrawerProps {
   isOpen: boolean;
   items: CartItem[];
+  menuItems: MenuItem[];
   lang: Language;
   settings: RestaurantSettings;
   onClose: () => void;
   onUpdateQty: (cartKey: string, delta: number) => void;
+  onChangeItemVariant: (cartKey: string, variant: ItemVariant) => void;
   onRemoveItem: (cartKey: string) => void;
   onProceedCheckout: () => void;
 }
@@ -19,10 +27,12 @@ interface CartDrawerProps {
 export const CartDrawer: React.FC<CartDrawerProps> = ({
   isOpen,
   items,
+  menuItems,
   lang,
   settings,
   onClose,
   onUpdateQty,
+  onChangeItemVariant,
   onRemoveItem,
   onProceedCheckout,
 }) => {
@@ -94,6 +104,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 <div className="flex-1 overflow-y-auto divide-y divide-white/[0.07] px-5">
                   {items.map((item) => {
                     const lineTotal = item.unitPrice * item.quantity;
+                    const menuItem = menuItems.find((m) => m.id === item.itemId);
+                    const availableVariants =
+                      menuItem?.variants && menuItem.variants.length > 1
+                        ? menuItem.variants
+                        : null;
                     return (
                       <div key={item.cartKey} className="flex gap-3.5 py-4">
                         <FoodImage
@@ -108,7 +123,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               <h3 className="text-sm font-bold text-[#F5F2EA] truncate">
                                 {lang === 'ar' ? item.nameAr : item.nameEn}
                               </h3>
-                              {item.variantLabelAr && (
+                              {item.variantLabelAr && !availableVariants && (
                                 <p className="text-xs text-[#D4AF37]/85 mt-0.5">
                                   {lang === 'ar' ? item.variantLabelAr : item.variantLabelEn}
                                 </p>
@@ -137,6 +152,37 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
+
+                          {availableVariants && (
+                            <div
+                              className="mt-2 flex flex-wrap items-center gap-1.5"
+                              role="group"
+                              aria-label={t.chooseSize}
+                            >
+                              {availableVariants.map((variant) => {
+                                const isActive =
+                                  item.variantId === variant.id ||
+                                  (!item.variantId &&
+                                    item.variantLabelAr === variant.labelAr);
+                                return (
+                                  <button
+                                    key={variant.id}
+                                    type="button"
+                                    aria-pressed={isActive}
+                                    onClick={() => onChangeItemVariant(item.cartKey, variant)}
+                                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer min-h-[30px] tabular-nums ${
+                                      isActive
+                                        ? 'border-[#D4AF37] bg-[#D4AF37]/20 text-[#F2D675]'
+                                        : 'border-white/12 bg-[#171614] text-[#F5F2EA]/70 hover:border-[#D4AF37]/45 hover:text-[#F5F2EA]'
+                                    }`}
+                                  >
+                                    {lang === 'ar' ? variant.labelAr : variant.labelEn} ·{' '}
+                                    {variant.price}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
 
                           <div className="mt-auto flex items-center justify-between pt-2.5">
                             <div className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-[#171614] p-0.5">

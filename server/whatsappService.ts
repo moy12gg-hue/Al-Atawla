@@ -300,7 +300,11 @@ class WhatsAppService {
     }
   }
 
-  public async connect(opts?: { resetSession?: boolean; isAutoBoot?: boolean }): Promise<WaStatusSnapshot> {
+  public async connect(opts?: {
+    resetSession?: boolean;
+    isAutoBoot?: boolean;
+    phone?: string;
+  }): Promise<WaStatusSnapshot> {
     if (this.connectingLock) {
       return this.getStatus();
     }
@@ -308,8 +312,25 @@ class WhatsAppService {
     this.clearReconnectTimer();
     this.manualStop = false;
 
+    let settleReady: () => void = () => {};
+    const readyPromise = !opts?.isAutoBoot
+      ? new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 7000);
+          settleReady = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        })
+      : null;
+
     try {
-      if (opts?.resetSession) {
+      const normalizedPhone = opts?.phone ? normalizeWaPhone(opts.phone) : null;
+      const phoneChanged =
+        Boolean(normalizedPhone) &&
+        Boolean(this.meta.systemPhone) &&
+        normalizedPhone !== this.meta.systemPhone;
+
+      if (opts?.resetSession || phoneChanged) {
         this.teardownSocket();
         this.clearSessionFiles(true);
         this.reconnectAttempts = 0;
@@ -320,6 +341,10 @@ class WhatsAppService {
         this.reconnectAttempts = 0;
         this.errorReason = null;
         this.errorMessageAr = null;
+      }
+
+      if (normalizedPhone) {
+        this.meta.systemPhone = normalizedPhone;
       }
 
       this.teardownSocket();
@@ -381,6 +406,7 @@ class WhatsAppService {
             this.state = 'qr';
             this.errorReason = null;
             this.errorMessageAr = null;
+            settleReady();
           } catch {
             // ignore QR encode errors
           }
@@ -395,7 +421,7 @@ class WhatsAppService {
           this.errorMessageAr = null;
 
           const rawId = sock.user?.id ?? '';
-          const phone = rawId.split(':')[0]?.split('@')[0] || null;
+          const phone = rawId.split(':')[0]?.split('@')[0] || this.meta.systemPhone || null;
           this.meta = {
             systemPhone: phone,
             connectedAt: new Date().toISOString(),
@@ -403,10 +429,12 @@ class WhatsAppService {
             autoConnectOnBoot: true,
           };
           this.saveMeta();
+          settleReady();
           return;
         }
 
         if (connection === 'close') {
+          settleReady();
           if (this.manualStop) {
             return;
           }
@@ -496,7 +524,12 @@ class WhatsAppService {
           }, delay);
         }
       });
+
+      if (readyPromise) {
+        await readyPromise;
+      }
     } catch (err) {
+      settleReady();
       const details = extractErrorDetails(err);
       if (details.text.includes('certificate has expired')) {
         this.stopWithError(
@@ -515,6 +548,7 @@ class WhatsAppService {
         this.errorMessageAr = `تعذر بدء اتصال واتساب: ${details.text.slice(0, 140) || 'خطأ غير معروف'}`;
       }
     } finally {
+      settleReady();
       this.connectingLock = false;
     }
 

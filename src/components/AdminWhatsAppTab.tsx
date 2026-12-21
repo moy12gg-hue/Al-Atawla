@@ -13,8 +13,8 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
-  Server,
   ShieldAlert,
+  Smartphone,
   Square,
   Trash2,
   Users,
@@ -23,8 +23,6 @@ import {
 } from 'lucide-react';
 import type { Language, OrderRecord, RestaurantSettings } from '../types';
 import {
-  getWaServerUrl,
-  setWaServerUrl,
   whatsappApi,
   type WaMessageLog,
   type WaRecipient,
@@ -157,9 +155,10 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
-  const [showServerConfig, setShowServerConfig] = useState(false);
-  const [serverUrlInput, setServerUrlInput] = useState(() => getWaServerUrl());
-  const [savedServerUrl, setSavedServerUrl] = useState(() => getWaServerUrl());
+  const [phoneInput, setPhoneInput] = useState<string>(
+    () => settings.whatsappNumber || settings.phone || ''
+  );
+  const phoneEditedRef = useRef(false);
 
   // Bulk sender form
   const [recipientSource, setRecipientSource] = useState<'all_orders' | 'today_orders' | 'custom'>(
@@ -203,6 +202,9 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
       }
       setStatus(next);
       setApiError(null);
+      if (next.systemPhone && !phoneEditedRef.current) {
+        setPhoneInput(next.systemPhone);
+      }
 
       const sig = `${next.logCount}:${next.failedCount ?? 0}:${next.campaign?.processed ?? 0}`;
       if (sig !== lastLogSigRef.current) {
@@ -222,43 +224,18 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
     }
   }, [user, fetchLogs, isAr]);
 
-  const handleSaveServerUrl = (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const normalized = setWaServerUrl(serverUrlInput);
-      setServerUrlInput(normalized);
-      setSavedServerUrl(normalized);
-      setApiError(null);
-      setShowServerConfig(false);
-      lastLogSigRef.current = '';
-      void fetchStatus();
-      void fetchLogs();
-      onShowToast(
-        normalized
-          ? isAr
-            ? 'تم حفظ رابط سيرفر الواتساب وجاري الاتصال...'
-            : 'Server URL saved — connecting...'
-          : isAr
-          ? 'تم الرجوع للرابط الافتراضي'
-          : 'Reset to default same-origin URL'
-      );
-    } catch (err) {
-      onShowToast(err instanceof Error ? err.message : isAr ? 'رابط غير صحيح' : 'Invalid URL');
-    }
-  };
-
   useEffect(() => {
     void fetchStatus();
     void fetchLogs();
   }, [fetchStatus, fetchLogs]);
 
-  // Adaptive live polling while the tab is open
+  // Adaptive live polling while the tab is open (campaigns continue running on the server even if closed)
   useEffect(() => {
     const fast =
       status?.state === 'qr' ||
       status?.state === 'connecting' ||
       status?.campaign.status === 'running';
-    const intervalMs = fast ? 1500 : 3000;
+    const intervalMs = fast ? 1000 : 3000;
     const timer = window.setInterval(() => {
       void fetchStatus();
     }, intervalMs);
@@ -292,21 +269,47 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
     [logs, logFilter]
   );
 
-  const handleConnect = async (resetSession = false) => {
+  const handleConnect = async (resetSession = false, phoneOverride?: string) => {
+    const targetPhone = (phoneOverride ?? phoneInput).trim();
+    if (phoneOverride !== undefined) {
+      const cleaned = normalizePhoneKey(targetPhone);
+      if (!cleaned || cleaned.length < 10 || cleaned.length > 15) {
+        onShowToast(
+          isAr ? 'اكتب رقم واتساب صحيح (مثال: 01028874809).' : 'Enter a valid WhatsApp phone number.'
+        );
+        return;
+      }
+    }
+
     setConnBusy(true);
     setConfirmReset(false);
     try {
-      const next = await whatsappApi.connect(user, resetSession);
+      const next = await whatsappApi.connect(user, {
+        resetSession,
+        phone: targetPhone || undefined,
+      });
       setStatus(next);
       setApiError(null);
+      if (next.systemPhone) {
+        phoneEditedRef.current = false;
+        setPhoneInput(next.systemPhone);
+      }
       onShowToast(
-        resetSession
+        next.state === 'qr'
           ? isAr
-            ? 'تم مسح الجلسة وجاري تجهيز كود QR جديد'
-            : 'Session reset — generating new QR'
+            ? 'تم حفظ الرقم وتجهيز الباركود — امسحه الآن!'
+            : 'Number saved — scan the QR code now!'
+          : next.state === 'connected'
+          ? isAr
+            ? 'واتساب متصل وجاهز للإرسال في الخلفية'
+            : 'WhatsApp connected and ready'
+          : resetSession
+          ? isAr
+            ? 'تم مسح الجلسة وجاري تجهيز باركود جديد...'
+            : 'Session reset — generating new QR...'
           : isAr
-          ? 'جاري بدء اتصال واتساب...'
-          : 'Starting WhatsApp connection...'
+          ? 'تم حفظ الرقم وجاري تجهيز الباركود تلقائياً...'
+          : 'Saving number and generating QR...'
       );
     } catch (err) {
       onShowError(err);
@@ -314,6 +317,11 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
     } finally {
       setConnBusy(false);
     }
+  };
+
+  const handleSavePhoneAndShowQr = (e: React.FormEvent) => {
+    e.preventDefault();
+    void handleConnect(false, phoneInput);
   };
 
   const handleDisconnect = async (logout = false) => {
@@ -479,73 +487,15 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Server connection error & optional remote Node.js URL setup */}
-      {(apiError || showServerConfig) && (
-        <div className="rounded-2xl border border-amber-400/45 bg-amber-500/10 p-4 sm:p-5 space-y-3.5 text-xs sm:text-sm text-amber-100 leading-relaxed">
-          {apiError && (
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p className="font-bold text-amber-200">
-                  {isAr ? 'تعذر التواصل مع خدمة الواتساب التلقائي' : 'Automated WhatsApp API unreachable'}
-                </p>
-                <p className="text-amber-100/90">{apiError}</p>
-              </div>
-            </div>
-          )}
-
-          <form
-            onSubmit={handleSaveServerUrl}
-            className="rounded-xl border border-white/10 bg-[#121212]/90 p-3.5 space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#F2D675]">
-                <Server className="h-3.5 w-3.5" />
-                <span>
-                  {isAr
-                    ? 'رابط سيرفر الواتساب (اختياري — للاستضافة الثابتة)'
-                    : 'WhatsApp Node Server URL (optional)'}
-                </span>
-              </label>
-              {savedServerUrl && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWaServerUrl('');
-                    setServerUrlInput('');
-                    setSavedServerUrl('');
-                    setApiError(null);
-                    lastLogSigRef.current = '';
-                    void fetchStatus();
-                  }}
-                  className="text-[11px] text-amber-200/80 hover:text-amber-100 underline cursor-pointer"
-                >
-                  {isAr ? 'الرجوع للافتراضي' : 'Reset'}
-                </button>
-              )}
-            </div>
-            <p className="text-[11px] text-[#F5F2EA]/65">
-              {isAr
-                ? 'لو فاتح الموقع من استضافة ثابتة زي Cloudflare Pages، شغّل ملف السيرفر (server.ts) على جهازك أو VPS وحط رابط السيرفر هنا. ولو فاتح من نفس السيرفر سيبه فاضي.'
-                : 'If opening from static hosting (like Cloudflare Pages), run server.ts on your PC or VPS and paste its URL here. Leave blank for same-origin.'}
+      {apiError && (
+        <div className="rounded-2xl border border-amber-400/45 bg-amber-500/10 p-4 flex items-start gap-3 text-xs sm:text-sm text-amber-100 leading-relaxed">
+          <AlertTriangle className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-bold text-amber-200">
+              {isAr ? 'تعذر التواصل مع خدمة الواتساب التلقائي' : 'Automated WhatsApp API unreachable'}
             </p>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="url"
-                dir="ltr"
-                value={serverUrlInput}
-                onChange={(e) => setServerUrlInput(e.target.value)}
-                placeholder="https://your-node-server.example.com"
-                className="flex-1 rounded-xl border border-white/15 bg-[#181715] px-3 py-2 text-xs sm:text-sm text-[#F5F2EA] text-start placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded-xl gold-gradient-bg px-4 py-2 text-xs font-bold text-[#0A0A0A] cursor-pointer shrink-0 min-h-[38px]"
-              >
-                {isAr ? 'حفظ واتصال' : 'Save & Connect'}
-              </button>
-            </div>
-          </form>
+            <p className="text-amber-100/90">{apiError}</p>
+          </div>
         </div>
       )}
 
@@ -567,38 +517,70 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
             </div>
             <p className="text-xs text-[#F5F2EA]/65 leading-relaxed">
               {isAr
-                ? 'اربط رقم المطعم عبر QR ليتم حفظ الجلسة وإعادة الاتصال تلقائياً بعد كل تشغيل للسيرفر، مع حماية من حلقات إعادة الاتصال.'
-                : 'Pair the restaurant number via QR to persist the session and auto-reconnect on server restart with loop protection.'}
+                ? 'اكتب رقم واتساب المطعم واضغط حفظ ليظهر لك الباركود تلقائياً، وبعد المسح يتم الإرسال تلقائياً في الخلفية وإعادة الاتصال بعد كل تشغيل.'
+                : 'Enter your WhatsApp number and press Save to show the QR code automatically. Once paired, messages send in the background.'}
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void fetchStatus()}
+            title={isAr ? 'تحديث الحالة' : 'Refresh'}
+            aria-label={isAr ? 'تحديث الحالة' : 'Refresh'}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#181715] px-3 py-2 text-xs text-[#F5F2EA]/80 hover:border-[#D4AF37]/45 hover:text-[#F2D675] cursor-pointer min-h-[38px] shrink-0"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+          </button>
+        </div>
+
+        {/* Save Phone Number -> Automatically Generate QR */}
+        <form
+          onSubmit={handleSavePhoneAndShowQr}
+          className="rounded-xl border gold-border bg-[#181715] p-4 space-y-3"
+        >
+          <label
+            htmlFor="wa-system-phone"
+            className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-[#F2D675]"
+          >
+            <Smartphone className="h-4 w-4" />
+            <span>{isAr ? 'رقم واتساب المطعم (السيستم)' : 'Restaurant WhatsApp Number'}</span>
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              id="wa-system-phone"
+              type="tel"
+              dir="ltr"
+              required
+              value={phoneInput}
+              onChange={(e) => {
+                phoneEditedRef.current = true;
+                setPhoneInput(e.target.value);
+              }}
+              placeholder="01028874809"
+              className="flex-1 rounded-xl border border-white/15 bg-[#121212] px-4 py-3 text-base sm:text-sm font-semibold text-[#F5F2EA] text-start placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none tabular-nums"
+            />
             <button
-              type="button"
-              onClick={() => setShowServerConfig((prev) => !prev)}
-              title={isAr ? 'إعداد رابط السيرفر' : 'Server URL'}
-              aria-label={isAr ? 'إعداد رابط السيرفر' : 'Server URL'}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs cursor-pointer min-h-[38px] ${
-                savedServerUrl || showServerConfig
-                  ? 'border-[#D4AF37]/50 bg-[#D4AF37]/10 text-[#F2D675]'
-                  : 'border-white/15 bg-[#181715] text-[#F5F2EA]/75 hover:border-[#D4AF37]/45 hover:text-[#F2D675]'
-              }`}
+              type="submit"
+              disabled={connBusy}
+              className="inline-flex items-center justify-center gap-2 rounded-xl gold-gradient-bg px-5 py-3 text-xs sm:text-sm font-bold text-[#0A0A0A] hover:brightness-105 disabled:opacity-60 cursor-pointer shrink-0 min-h-[44px]"
             >
-              <Server className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{isAr ? 'السيرفر' : 'Server'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void fetchStatus()}
-              title={isAr ? 'تحديث الحالة' : 'Refresh'}
-              aria-label={isAr ? 'تحديث الحالة' : 'Refresh'}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#181715] px-3 py-2 text-xs text-[#F5F2EA]/80 hover:border-[#D4AF37]/45 hover:text-[#F2D675] cursor-pointer min-h-[38px]"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+              {connBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <QrCode className="h-4 w-4" />
+              )}
+              <span>
+                {isAr ? 'حفظ وإظهار الباركود' : 'Save & Show QR'}
+              </span>
             </button>
           </div>
-        </div>
+          <p className="text-[11px] text-[#F5F2EA]/55">
+            {isAr
+              ? 'اكتب الرقم المصري مثل 01028874809 أو بكود الدولة مثل 201028874809. تغيير الرقم يجهّز باركود جديد تلقائياً.'
+              : 'Enter Egyptian format like 01028874809 or with country code like 201028874809.'}
+          </p>
+        </form>
 
         {/* Status Info Row */}
         <div className="grid gap-3 sm:grid-cols-3">
@@ -672,6 +654,31 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
           </div>
         )}
 
+        {/* Connected Background Sending Banner */}
+        {state === 'connected' && (
+          <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/12 p-4 flex items-center gap-3 text-xs sm:text-sm text-emerald-100">
+            <CheckCircle2 className="h-5 w-5 text-emerald-300 shrink-0" />
+            <p className="font-semibold">
+              {isAr
+                ? 'الواتساب متصل بنجاح — الرسائل ترسل تلقائياً في الخلفية حتى لو أغلقت الصفحة أو تنقلت بين التبويبات.'
+                : 'WhatsApp is connected — messages send automatically in the background even if you close this page.'}
+            </p>
+          </div>
+        )}
+
+        {/* Loading QR Placeholder */}
+        {(state === 'connecting' || (connBusy && state !== 'qr' && state !== 'connected')) && (
+          <div className="flex flex-col items-center justify-center rounded-2xl border gold-border bg-[#0A0A0A] p-8 space-y-3 text-center">
+            <Loader2 className="h-10 w-10 animate-spin text-[#F2D675]" />
+            <p className="text-sm font-bold text-[#F2D675]">
+              {isAr ? 'جاري تجهيز الباركود تلقائياً...' : 'Generating QR code automatically...'}
+            </p>
+            <p className="text-xs text-[#F5F2EA]/60">
+              {isAr ? 'ثوانٍ قليلة وسيظهر كود المسح هنا مباشرة.' : 'The scan code will appear here in a few seconds.'}
+            </p>
+          </div>
+        )}
+
         {/* Scannable QR Code */}
         {state === 'qr' && status?.qrDataUrl && (
           <div className="flex flex-col items-center justify-center rounded-2xl border gold-border-strong bg-[#0A0A0A] p-6 space-y-3">
@@ -683,7 +690,7 @@ export const AdminWhatsAppTab: React.FC<AdminWhatsAppTabProps> = ({
               />
             </div>
             <p className="text-sm font-bold text-[#F2D675] text-center">
-              {isAr ? 'امسح الكود من تطبيق واتساب على موبايل المطعم' : 'Scan from WhatsApp on your phone'}
+              {isAr ? 'امسح الباركود من تطبيق واتساب على موبايل المطعم' : 'Scan the QR code from WhatsApp on your phone'}
             </p>
             <p className="text-xs text-[#F5F2EA]/65 text-center max-w-sm">
               {isAr

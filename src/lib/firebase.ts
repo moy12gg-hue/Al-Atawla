@@ -47,6 +47,13 @@ export const LIMITS = {
   reviewAuthorMax: 60,
   reviewCommentMax: 500,
   shiftLabelMax: 80,
+  zoneNameMax: 80,
+  maxDeliveryZones: 40,
+  deliveryZoneMax: 100,
+  estimatedDeliveryMax: 80,
+  minOrderAmountMax: 50000,
+  cashierEmailMax: 160,
+  cashierNameMax: 80,
 } as const;
 
 export function clampStr(val: string | undefined, maxLen: number): string {

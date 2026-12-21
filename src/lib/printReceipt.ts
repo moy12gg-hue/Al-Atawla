@@ -142,6 +142,7 @@ export function printOrderReceipt(
   <div class="kv"><span class="k">${isAr ? 'التاريخ' : 'Date'}</span><span class="v">${escapeHtml(dateText)}</span></div>
   <div class="kv"><span class="k">${isAr ? 'العميل' : 'Customer'}</span><span class="v">${escapeHtml(order.customerName)}</span></div>
   <div class="kv"><span class="k">${isAr ? 'الهاتف' : 'Phone'}</span><span class="v" dir="ltr">${escapeHtml(order.customerPhone)}</span></div>
+  ${order.deliveryZone ? `<div class="kv"><span class="k">${isAr ? 'المنطقة' : 'Zone'}</span><span class="v">${escapeHtml(order.deliveryZone)}</span></div>` : ''}
   ${order.address ? `<div class="kv"><span class="k">${isAr ? 'العنوان' : 'Address'}</span><span class="v">${escapeHtml(order.address)}</span></div>` : ''}
   ${order.notes ? `<div class="kv"><span class="k">${isAr ? 'ملاحظات' : 'Notes'}</span><span class="v">${escapeHtml(order.notes)}</span></div>` : ''}
   <div class="divider"></div>

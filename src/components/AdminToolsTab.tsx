@@ -1,17 +1,31 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Download, Printer, QrCode, Tag, Trash2 } from 'lucide-react';
-import type { Coupon, CouponType, Language, RestaurantSettings } from '../types';
+import { Download, Printer, QrCode, Tag, Trash2, Users } from 'lucide-react';
+import type {
+  CashierRecord,
+  Coupon,
+  CouponType,
+  Language,
+  RestaurantSettings,
+} from '../types';
 import { formatCurrency, strings } from '../lib/i18n';
-import { normalizeCouponCode } from '../lib/firebaseDb';
+import { normalizeCashierEmail, normalizeCouponCode } from '../lib/firebaseDb';
 import { printQrCard } from '../lib/printReceipt';
 
 interface AdminToolsTabProps {
   lang: Language;
   settings: RestaurantSettings;
   coupons: Coupon[];
+  cashiers: CashierRecord[];
   onUpsertCoupon: (coupon: Coupon) => Promise<void>;
   onDeleteCoupon: (code: string) => Promise<void>;
+  onUpsertCashier: (
+    email: string,
+    name: string,
+    active: boolean,
+    isExisting: boolean
+  ) => Promise<void>;
+  onDeleteCashier: (email: string) => Promise<void>;
   onShowToast: (msg: string) => void;
   onShowError: (err: unknown) => void;
 }
@@ -20,12 +34,21 @@ export const AdminToolsTab: React.FC<AdminToolsTabProps> = ({
   lang,
   settings,
   coupons,
+  cashiers,
   onUpsertCoupon,
   onDeleteCoupon,
+  onUpsertCashier,
+  onDeleteCashier,
   onShowToast,
   onShowError,
 }) => {
   const t = strings[lang];
+
+  // Cashiers form state
+  const [cashierEmail, setCashierEmail] = useState('');
+  const [cashierName, setCashierName] = useState('');
+  const [savingCashier, setSavingCashier] = useState(false);
+  const [confirmDeleteCashierEmail, setConfirmDeleteCashierEmail] = useState<string | null>(null);
 
   // Coupons form state
   const [codeInput, setCodeInput] = useState('');
@@ -100,7 +123,27 @@ export const AdminToolsTab: React.FC<AdminToolsTabProps> = ({
     a.click();
   };
 
+  const handleSaveCashier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = normalizeCashierEmail(cashierEmail);
+    const cleanName = cashierName.trim();
+    if (!cleanEmail || !cleanName) return;
+    setSavingCashier(true);
+    try {
+      const exists = cashiers.some((c) => c.email === cleanEmail);
+      await onUpsertCashier(cleanEmail, cleanName, true, exists);
+      setCashierEmail('');
+      setCashierName('');
+      onShowToast(t.savedSuccess);
+    } catch (err) {
+      onShowError(err);
+    } finally {
+      setSavingCashier(false);
+    }
+  };
+
   return (
+    <div className="space-y-6">
     <div className="grid gap-6 lg:grid-cols-2">
       {/* Coupons CRUD */}
       <section className="rounded-2xl border gold-border bg-[#121212] p-5 space-y-5">
@@ -317,6 +360,134 @@ export const AdminToolsTab: React.FC<AdminToolsTabProps> = ({
           </button>
         </div>
       </section>
+    </div>
+
+    {/* Staff / Cashiers RBAC Management */}
+    <section className="rounded-2xl border gold-border bg-[#121212] p-5 space-y-5">
+      <div className="space-y-1">
+        <div className="flex items-center gap-2.5 text-[#F2D675]">
+          <Users className="h-5 w-5" />
+          <h2 className="text-base font-bold">
+            {lang === 'ar' ? 'إدارة الموظفين (الكاشير)' : 'Staff & Cashier Access'}
+          </h2>
+        </div>
+        <p className="text-xs text-[#F5F2EA]/65 leading-relaxed">
+          {lang === 'ar'
+            ? 'الكاشير يقدر يشوف الطلبات ويطبع الفواتير ويغيّر الحالة فقط — بدون حذف أو تعديل الأسعار أو الإعدادات. لازم يكون نفس الإيميل مُسجّل ومُفعّل في Firebase Auth.'
+            : 'Cashiers can only view orders, print receipts, and update order status (no deleting, menu edits, or settings). The email must have a verified Firebase Auth account.'}
+        </p>
+      </div>
+
+      <form onSubmit={(e) => void handleSaveCashier(e)} className="grid gap-3 sm:grid-cols-[1fr_1.3fr_auto] sm:items-end">
+        <label className="space-y-1 text-xs text-[#F5F2EA]/75">
+          <span>{lang === 'ar' ? 'الاسم' : 'Name'}</span>
+          <input
+            type="text"
+            required
+            value={cashierName}
+            onChange={(e) => setCashierName(e.target.value)}
+            placeholder={lang === 'ar' ? 'مثال: محمد (كاشير)' : 'e.g. Mohamed (Cashier)'}
+            className="w-full rounded-xl border border-white/10 bg-[#181715] px-3 py-2.5 text-sm text-[#F5F2EA] focus:border-[#D4AF37]/60 focus:outline-none min-h-[42px]"
+          />
+        </label>
+        <label className="space-y-1 text-xs text-[#F5F2EA]/75">
+          <span>{lang === 'ar' ? 'البريد الإلكتروني المعتمد' : 'Verified Email'}</span>
+          <input
+            type="email"
+            dir="ltr"
+            required
+            value={cashierEmail}
+            onChange={(e) => setCashierEmail(e.target.value)}
+            placeholder="cashier@gmail.com"
+            className="w-full rounded-xl border border-white/10 bg-[#181715] px-3 py-2.5 text-sm text-[#F5F2EA] focus:border-[#D4AF37]/60 focus:outline-none text-start min-h-[42px]"
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={savingCashier}
+          className="rounded-xl gold-gradient-bg px-5 py-2.5 text-xs sm:text-sm font-bold text-[#0A0A0A] hover:brightness-105 disabled:opacity-60 cursor-pointer min-h-[42px] whitespace-nowrap"
+        >
+          {savingCashier ? '...' : lang === 'ar' ? 'إضافة كاشير' : 'Add Cashier'}
+        </button>
+      </form>
+
+      <div className="border-t border-white/10 pt-4 space-y-2.5">
+        {cashiers.length === 0 ? (
+          <p className="text-xs text-[#F5F2EA]/55 text-center py-3">
+            {lang === 'ar' ? 'لا يوجد موظفو كاشير مضافون بعد.' : 'No cashiers added yet.'}
+          </p>
+        ) : (
+          cashiers.map((c) => (
+            <div
+              key={c.email}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#181715] px-3.5 py-3"
+            >
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-sm font-bold text-[#F5F2EA] truncate">{c.name}</p>
+                <p className="text-xs font-mono text-[#F2D675]/80 truncate" dir="ltr">
+                  {c.email}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await onUpsertCashier(c.email, c.name, !c.active, true);
+                      onShowToast(t.savedSuccess);
+                    } catch (err) {
+                      onShowError(err);
+                    }
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                    c.active
+                      ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
+                      : 'border-white/15 bg-white/5 text-[#F5F2EA]/55'
+                  }`}
+                >
+                  {c.active ? t.activeLabel : t.pausedLabel}
+                </button>
+                {confirmDeleteCashierEmail === c.email ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await onDeleteCashier(c.email);
+                          setConfirmDeleteCashierEmail(null);
+                          onShowToast(t.savedSuccess);
+                        } catch (err) {
+                          onShowError(err);
+                        }
+                      }}
+                      className="rounded-lg bg-red-500/80 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                    >
+                      {t.confirmDelete}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteCashierEmail(null)}
+                      className="rounded-lg border border-white/15 px-2 py-1 text-[11px] text-[#F5F2EA]/70 cursor-pointer"
+                    >
+                      {t.cancel}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteCashierEmail(c.email)}
+                    aria-label={t.delete}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/30 text-red-300 hover:bg-red-500/15 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
     </div>
   );
 };

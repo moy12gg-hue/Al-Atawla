@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, MapPin, MessageCircle, Tag, X } from 'lucide-react';
+import { CheckCircle2, Clock, MapPin, MessageCircle, Tag, X } from 'lucide-react';
 import type {
   CartItem,
   Coupon,
@@ -54,15 +54,33 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     whatsappUrl: string;
   } | null>(null);
 
+  const zones = settings.deliveryZones ?? [];
+  const [selectedZoneId, setSelectedZoneId] = useState<string>(() => zones[0]?.id ?? '');
+
+  useEffect(() => {
+    if (zones.length === 0) {
+      if (selectedZoneId) setSelectedZoneId('');
+    } else if (!zones.some((z) => z.id === selectedZoneId)) {
+      setSelectedZoneId(zones[0].id);
+    }
+  }, [zones, selectedZoneId]);
+
+  const selectedZone = zones.find((z) => z.id === selectedZoneId) ?? null;
   const isStoreClosed = settings.isOpen === false;
   const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  const minOrderAmount = Number(settings.minOrderAmount ?? 0);
+  const belowMinOrder = orderType === 'delivery' && minOrderAmount > 0 && subtotal < minOrderAmount;
+  const remainingForMinOrder = Math.max(0, Math.round((minOrderAmount - subtotal) * 100) / 100);
+  const estimatedDeliveryText =
+    (lang === 'ar' ? settings.estimatedDeliveryAr : settings.estimatedDeliveryEn)?.trim() || '';
   const couponEligible = appliedCoupon !== null && subtotal >= appliedCoupon.minOrder;
   const discount = couponEligible && appliedCoupon
     ? appliedCoupon.type === 'percent'
       ? Math.min(subtotal, Math.round(((subtotal * appliedCoupon.value) / 100) * 100) / 100)
       : Math.min(subtotal, Math.round(appliedCoupon.value * 100) / 100)
     : 0;
-  const deliveryFee = orderType === 'delivery' ? settings.deliveryFee : 0;
+  const deliveryFee =
+    orderType === 'delivery' ? (selectedZone ? selectedZone.fee : settings.deliveryFee) : 0;
   const total = Math.max(0, Math.round((subtotal - discount + deliveryFee) * 100) / 100);
 
   const handleApplyCoupon = async () => {
@@ -105,7 +123,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || isStoreClosed) return;
+    if (submitting || isStoreClosed || belowMinOrder) return;
     const nextErrors: Record<string, string> = {};
     if (customerName.trim().length < 2) nextErrors.name = t.errName;
     if (!validateEgyptianPhone(customerPhone)) nextErrors.phone = t.errPhone;
@@ -126,6 +144,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim(),
       orderType,
+      deliveryZone:
+        orderType === 'delivery' && selectedZone
+          ? lang === 'ar'
+            ? selectedZone.nameAr
+            : selectedZone.nameEn
+          : undefined,
       address: orderType === 'delivery' ? address.trim() : undefined,
       notes: notes.trim() || undefined,
       items: [...items],
@@ -319,21 +343,51 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </div>
 
                   {orderType === 'delivery' && (
-                    <div>
-                      <label htmlFor="checkout-address" className="block text-sm font-medium mb-1.5">
-                        {t.address}
-                      </label>
-                      <textarea
-                        id="checkout-address"
-                        rows={2}
-                        value={address}
-                        onChange={(e) => setAddress(e.target.value)}
-                        placeholder={t.addressPlaceholder}
-                        className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm text-[#F5F2EA] placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none resize-none"
-                      />
-                      {errors.address && (
-                        <p className="mt-1 text-xs text-red-400">{errors.address}</p>
+                    <div className="space-y-3">
+                      {estimatedDeliveryText && (
+                        <div className="flex items-center gap-2 rounded-xl border border-[#D4AF37]/30 bg-[#D4AF37]/10 px-3.5 py-2.5 text-xs font-medium text-[#F2D675]">
+                          <Clock className="h-4 w-4 shrink-0" />
+                          <span>
+                            {t.estimatedDeliveryLabel}: <strong>{estimatedDeliveryText}</strong>
+                          </span>
+                        </div>
                       )}
+                      {zones.length > 0 && (
+                        <div>
+                          <label htmlFor="checkout-zone" className="block text-sm font-medium mb-1.5">
+                            {t.deliveryZoneLabel}
+                          </label>
+                          <select
+                            id="checkout-zone"
+                            value={selectedZoneId}
+                            onChange={(e) => setSelectedZoneId(e.target.value)}
+                            className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm text-[#F5F2EA] focus:border-[#D4AF37]/60 focus:outline-none min-h-[44px]"
+                          >
+                            {zones.map((z) => (
+                              <option key={z.id} value={z.id}>
+                                {lang === 'ar' ? z.nameAr : z.nameEn} —{' '}
+                                {formatCurrency(z.fee, lang, settings)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      <div>
+                        <label htmlFor="checkout-address" className="block text-sm font-medium mb-1.5">
+                          {t.address}
+                        </label>
+                        <textarea
+                          id="checkout-address"
+                          rows={2}
+                          value={address}
+                          onChange={(e) => setAddress(e.target.value)}
+                          placeholder={t.addressPlaceholder}
+                          className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm text-[#F5F2EA] placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none resize-none"
+                        />
+                        {errors.address && (
+                          <p className="mt-1 text-xs text-red-400">{errors.address}</p>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -447,14 +501,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         t.closedDefaultBanner}
                     </p>
                   )}
+                  {!isStoreClosed && belowMinOrder && (
+                    <p className="text-center text-xs font-medium text-amber-200">
+                      {t.minOrderWarning} {formatCurrency(minOrderAmount, lang, settings)} (
+                      {t.minOrderRemaining} {formatCurrency(remainingForMinOrder, lang, settings)})
+                    </p>
+                  )}
                   {submitError && (
                     <p className="text-center text-xs text-amber-300">{submitError}</p>
                   )}
                   <button
                     type="submit"
-                    disabled={submitting || isStoreClosed}
+                    disabled={submitting || isStoreClosed || belowMinOrder}
                     className={`inline-flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-sm sm:text-base font-bold transition-colors min-h-[50px] ${
-                      isStoreClosed
+                      isStoreClosed || belowMinOrder
                         ? 'bg-white/10 text-[#F5F2EA]/40 cursor-not-allowed'
                         : 'bg-[#25D366] hover:bg-[#20bd5a] disabled:opacity-65 text-[#071A0E] cursor-pointer'
                     }`}
@@ -463,6 +523,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <span>
                       {isStoreClosed
                         ? t.restaurantClosed
+                        : belowMinOrder
+                        ? `${t.minOrderWarning} ${formatCurrency(minOrderAmount, lang, settings)}`
                         : submitting
                         ? lang === 'ar'
                           ? 'جاري حفظ الطلب...'

@@ -24,6 +24,11 @@
         "isOpen": { "type": "boolean" },
         "closedMessageAr": { "type": "string", "maxLength": 240 },
         "closedMessageEn": { "type": "string", "maxLength": 240 },
+        "autoWhatsappOnStatus": { "type": "boolean" },
+        "minOrderAmount": { "type": "number" },
+        "estimatedDeliveryAr": { "type": "string", "maxLength": 80 },
+        "estimatedDeliveryEn": { "type": "string", "maxLength": 80 },
+        "deliveryZones": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -105,6 +110,7 @@
         "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
         "customerPhone": { "type": "string", "minLength": 7, "maxLength": 25, "pattern": "^[0-9+\\-\\s()]+$" },
         "orderType": { "type": "string", "enum": ["delivery", "pickup"] },
+        "deliveryZone": { "type": "string", "maxLength": 100 },
         "address": { "type": "string", "maxLength": 300 },
         "notes": { "type": "string", "maxLength": 500 },
         "items": { "type": "array" },
@@ -219,6 +225,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["code", "type", "value", "minOrder", "active", "updatedAt"]
+    },
+    "CashierRecord": {
+      "title": "CashierRecord",
+      "description": "Allowlist record granting limited cashier access (orders view, receipt printing, status updates) to a verified email.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "addedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "active", "addedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -261,6 +280,10 @@
     "/coupons/{code}": {
       "schema": { "$ref": "#/entities/Coupon" },
       "description": "Promo/discount coupons; exact-code get at checkout, full CRUD for admin only."
+    },
+    "/cashiers/{email}": {
+      "schema": { "$ref": "#/entities/CashierRecord" },
+      "description": "Admin-managed allowlist of cashier emails with limited order-management privileges."
     }
   }
 }

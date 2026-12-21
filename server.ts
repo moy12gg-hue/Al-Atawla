@@ -24,30 +24,6 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Optional explicit CORS allowlist for connecting a separately hosted frontend (e.g. Cloudflare Pages)
-  const allowedOrigins = new Set(
-    (process.env.ALLOWED_ORIGINS ?? '')
-      .split(',')
-      .map((s) => s.trim().replace(/\/+$/, ''))
-      .filter(Boolean)
-  );
-  if (allowedOrigins.size > 0) {
-    app.use('/api/whatsapp', (req: Request, res: Response, next) => {
-      const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
-      if (origin && allowedOrigins.has(origin)) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
-        if (req.method === 'OPTIONS') {
-          res.status(204).end();
-          return;
-        }
-      }
-      next();
-    });
-  }
-
   // ------------------------------------------------------------------
   // Automated WhatsApp (Baileys) API — Admin Only (Firebase ID Token)
   // ------------------------------------------------------------------
@@ -58,7 +34,9 @@ async function startServer() {
   app.post('/api/whatsapp/connect', requireAdminAuth, async (req: Request, res: Response) => {
     try {
       const resetSession = req.body?.resetSession === true;
-      const status = await whatsappService.connect({ resetSession });
+      const phone =
+        typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 32) : undefined;
+      const status = await whatsappService.connect({ resetSession, phone });
       res.json(status);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'تعذر بدء اتصال واتساب.';

@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import type {
   CartItem,
+  CashierRecord,
   Category,
   Coupon,
   DayShift,
@@ -21,6 +22,7 @@ import type {
   RestaurantSettings,
   Review,
   ItemRatingSummary,
+  StaffRole,
 } from './types';
 import {
   DEFAULT_CATEGORIES,
@@ -29,10 +31,11 @@ import {
 } from './data/seedMenu';
 import { auth, googleProvider, testConnection } from './lib/firebase';
 import {
-  checkUserIsAdmin,
+  checkUserRole,
   createDayShiftInDb,
   createOrderInDb,
   createReviewInDb,
+  deleteCashierInDb,
   deleteCategoryInDb,
   deleteCouponInDb,
   deleteDayShiftWithOrdersInDb,
@@ -48,10 +51,12 @@ import {
   seedDefaultMenuToFirestore,
   subscribeAdminCoupons,
   subscribeAdminOrders,
+  subscribeCashiers,
   subscribeDayShifts,
   swapMenuItemOrderInDb,
   toggleMenuItemAvailabilityInDb,
   updateOrderStatusInDb,
+  upsertCashierInDb,
   upsertCategoryInDb,
   upsertCouponInDb,
   upsertMenuItemInDb,
@@ -81,13 +86,15 @@ export default function App() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [dayShifts, setDayShifts] = useState<DayShift[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [cashiers, setCashiers] = useState<CashierRecord[]>([]);
   const [cart, setCart] = useState<CartItem[]>(() => storage.getCart());
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => storage.getFavorites());
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
 
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [staffRole, setStaffRole] = useState<StaffRole | null>(null);
+  const isAdmin = staffRole === 'admin';
   const [checkingAdmin, setCheckingAdmin] = useState(false);
   const [isDbEmpty, setIsDbEmpty] = useState(false);
 
@@ -169,26 +176,26 @@ export default function App() {
           setFavoriteIds((prev) => Array.from(new Set([...prev, ...remoteFavs])));
         }
       } else {
-        setIsAdmin(false);
+        setStaffRole(null);
       }
       setAuthReady(true);
     });
     return unsub;
   }, []);
 
-  // Verify admin authorization strictly against Firestore rules when on /admin
+  // Verify admin or cashier authorization strictly against Firestore rules when on /admin
   useEffect(() => {
     if (view !== 'admin' || !authReady) return;
     if (!currentUser) {
-      setIsAdmin(false);
+      setStaffRole(null);
       setCheckingAdmin(false);
       return;
     }
     let active = true;
     setCheckingAdmin(true);
-    checkUserIsAdmin(currentUser)
-      .then((flag) => {
-        if (active) setIsAdmin(flag);
+    checkUserRole(currentUser)
+      .then((role) => {
+        if (active) setStaffRole(role);
       })
       .finally(() => {
         if (active) setCheckingAdmin(false);
@@ -245,10 +252,10 @@ export default function App() {
     };
   }, []);
 
-  // Live orders & saved daily shifts subscriptions strictly for authenticated admins
+  // Live orders & saved daily shifts for staff; coupons & cashiers strictly for admin
   const adminUid = currentUser?.uid;
   useEffect(() => {
-    if (view !== 'admin' || !authReady || !isAdmin || !adminUid) return;
+    if (view !== 'admin' || !authReady || !staffRole || !adminUid) return;
     const unsubOrders = subscribeAdminOrders(
       (liveOrders) => setOrders(liveOrders),
       () => {
@@ -261,18 +268,31 @@ export default function App() {
         // Structured error logged in subscribeDayShifts
       }
     );
-    const unsubCoupons = subscribeAdminCoupons(
-      (liveCoupons) => setCoupons(liveCoupons),
-      () => {
-        // Structured error logged in subscribeAdminCoupons
-      }
-    );
+    const unsubCoupons =
+      staffRole === 'admin'
+        ? subscribeAdminCoupons(
+            (liveCoupons) => setCoupons(liveCoupons),
+            () => {
+              // Structured error logged in subscribeAdminCoupons
+            }
+          )
+        : () => {};
+    const unsubCashiers =
+      staffRole === 'admin'
+        ? subscribeCashiers(
+            (liveCashiers) => setCashiers(liveCashiers),
+            () => {
+              // Structured error logged in subscribeCashiers
+            }
+          )
+        : () => {};
     return () => {
       unsubOrders();
       unsubShifts();
       unsubCoupons();
+      unsubCashiers();
     };
-  }, [view, authReady, isAdmin, adminUid]);
+  }, [view, authReady, staffRole, adminUid]);
 
   // Persist cart automatically (local draft)
   useEffect(() => {
@@ -554,6 +574,50 @@ export default function App() {
     );
   };
 
+  const updateCartItemVariant = useCallback((cartKey: string, nextVariant: ItemVariant) => {
+    setCart((prev) => {
+      const target = prev.find((line) => line.cartKey === cartKey);
+      if (!target) return prev;
+      const addonsTotal = target.addons
+        ? target.addons.reduce((sum, a) => sum + (Number(a.price) || 0), 0)
+        : 0;
+      const addonsKey =
+        target.addons && target.addons.length > 0
+          ? target.addons
+              .map((a) => a.id)
+              .sort()
+              .join(',')
+          : 'no-addons';
+      const newCartKey = `${target.itemId}::${nextVariant.id}::${addonsKey}::${target.notes ?? ''}`;
+      if (newCartKey === cartKey) return prev;
+
+      const newUnitPrice = nextVariant.price + addonsTotal;
+      const existingMatch = prev.find((line) => line.cartKey === newCartKey);
+      if (existingMatch) {
+        return prev
+          .filter((line) => line.cartKey !== cartKey)
+          .map((line) =>
+            line.cartKey === newCartKey
+              ? { ...line, quantity: line.quantity + target.quantity }
+              : line
+          );
+      }
+
+      return prev.map((line) =>
+        line.cartKey === cartKey
+          ? {
+              ...line,
+              cartKey: newCartKey,
+              variantId: nextVariant.id,
+              variantLabelAr: nextVariant.labelAr,
+              variantLabelEn: nextVariant.labelEn,
+              unitPrice: newUnitPrice,
+            }
+          : line
+      );
+    });
+  }, []);
+
   const removeCartItem = (cartKey: string) => {
     setCart((prev) => prev.filter((line) => line.cartKey !== cartKey));
   };
@@ -680,13 +744,14 @@ export default function App() {
         lang={lang}
         authReady={authReady && !checkingAdmin}
         user={currentUser}
-        isAdmin={isAdmin}
+        staffRole={staffRole}
         isDbEmpty={isDbEmpty}
         categories={sortedCategories}
         items={items}
         orders={orders}
         dayShifts={dayShifts}
         coupons={coupons}
+        cashiers={cashiers}
         settings={settings}
         onGoogleLogin={async () => {
           await signInWithPopup(auth, googleProvider);
@@ -699,6 +764,8 @@ export default function App() {
           setOrders([]);
           setDayShifts([]);
           setCoupons([]);
+          setCashiers([]);
+          setStaffRole(null);
         }}
         onExit={handleExitAdmin}
         onToggleLang={toggleLang}
@@ -791,21 +858,35 @@ export default function App() {
           await updateOrderStatusInDb(orderId, reference, status);
         }}
         onDeleteOrder={async (orderId: string, reference: string) => {
+          if (!isAdmin) return;
           await deleteOrderInDb(orderId, reference);
         }}
         onStartNewDay={async (input) => {
+          if (!isAdmin) return;
           await createDayShiftInDb(input);
         }}
         onDeleteDayShift={async (shiftId: string, ordersInShift: OrderRecord[]) => {
+          if (!isAdmin) return;
           await deleteDayShiftWithOrdersInDb(shiftId, ordersInShift);
         }}
         onUpsertCoupon={async (coupon: Coupon) => {
+          if (!isAdmin) return;
           await upsertCouponInDb(coupon);
         }}
         onDeleteCoupon={async (code: string) => {
+          if (!isAdmin) return;
           await deleteCouponInDb(code);
         }}
+        onUpsertCashier={async (email, name, active, isExisting) => {
+          if (!isAdmin) return;
+          await upsertCashierInDb(email, name, active, isExisting);
+        }}
+        onDeleteCashier={async (email) => {
+          if (!isAdmin) return;
+          await deleteCashierInDb(email);
+        }}
         onSaveSettings={async (nextSettings) => {
+          if (!isAdmin) return;
           await saveSettingsToDb(nextSettings);
           setSettings(nextSettings);
           storage.setSettings(nextSettings);
@@ -1019,10 +1100,12 @@ export default function App() {
       <CartDrawer
         isOpen={cartOpen}
         items={cart}
+        menuItems={items}
         lang={lang}
         settings={settings}
         onClose={() => setCartOpen(false)}
         onUpdateQty={updateCartQty}
+        onChangeItemVariant={updateCartItemVariant}
         onRemoveItem={removeCartItem}
         onProceedCheckout={() => {
           setCartOpen(false);

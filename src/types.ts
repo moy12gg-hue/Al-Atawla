@@ -67,6 +67,22 @@ export interface CartItem {
   notes?: string;
 }
 
+export interface DeliveryZone {
+  id: string;
+  nameAr: string;
+  nameEn: string;
+  fee: number;
+}
+
+export type StaffRole = 'admin' | 'cashier';
+
+export interface CashierRecord {
+  email: string;
+  name: string;
+  active: boolean;
+  addedAt: string;
+}
+
 export type OrderType = 'delivery' | 'pickup';
 export type OrderStatus = 'new' | 'confirmed' | 'completed' | 'cancelled';
 
@@ -76,6 +92,7 @@ export interface OrderRecord {
   customerName: string;
   customerPhone: string;
   orderType: OrderType;
+  deliveryZone?: string;
   address?: string;
   notes?: string;
   items: CartItem[];
@@ -131,6 +148,11 @@ export interface RestaurantSettings {
   isOpen?: boolean;
   closedMessageAr?: string;
   closedMessageEn?: string;
+  autoWhatsappOnStatus?: boolean;
+  minOrderAmount?: number;
+  estimatedDeliveryAr?: string;
+  estimatedDeliveryEn?: string;
+  deliveryZones?: DeliveryZone[];
 }
 
 export interface Review {

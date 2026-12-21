@@ -69,50 +69,6 @@ export interface WaStatusSnapshot {
   failedCount: number;
 }
 
-const SERVER_URL_KEY = 'al_atawla_wa_server_url';
-
-export function normalizeServerUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      throw new Error('invalid_protocol');
-    }
-    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
-  } catch {
-    throw new Error('رابط السيرفر غير صحيح — يجب أن يبدأ بـ https:// أو http://');
-  }
-}
-
-export function getWaServerUrl(): string {
-  try {
-    const saved = window.localStorage.getItem(SERVER_URL_KEY) || '';
-    return saved ? normalizeServerUrl(saved) : '';
-  } catch {
-    return '';
-  }
-}
-
-export function setWaServerUrl(raw: string): string {
-  const normalized = normalizeServerUrl(raw);
-  try {
-    if (normalized) {
-      window.localStorage.setItem(SERVER_URL_KEY, normalized);
-    } else {
-      window.localStorage.removeItem(SERVER_URL_KEY);
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return normalized;
-}
-
-function buildUrl(apiPath: string): string {
-  const base = getWaServerUrl();
-  return base ? `${base}${apiPath}` : apiPath;
-}
-
 async function authedFetch<T>(
   user: User,
   apiPath: string,
@@ -127,11 +83,9 @@ async function authedFetch<T>(
 
   let res: Response;
   try {
-    res = await fetch(buildUrl(apiPath), { ...options, headers });
+    res = await fetch(apiPath, { ...options, headers });
   } catch {
-    throw new Error(
-      'تعذر الوصول إلى سيرفر الواتساب. تأكد إن السيرفر شغّال وأن الرابط صحيح (لو بتفتح من استضافة ثابتة، أضف رابط سيرفر Node.js في الإعدادات أدناه).'
-    );
+    throw new Error('تعذر الاتصال بالخادم حالياً. يرجى المحاولة مرة أخرى بعد قليل.');
   }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -158,7 +112,7 @@ async function authedFetch<T>(
 
   if (!isJson || !data || typeof data !== 'object') {
     throw new Error(
-      'السيرفر رد بصفحة موقع (HTML) بدل بيانات خدمة الواتساب. تأكد إنك بتفتح لوحة التحكم من سيرفر Node.js أو أضف رابط السيرفر في إعدادات الربط أدناه.'
+      'خدمة الواتساب التلقائي لم تُرجِع بيانات صالحة من الخادم. تأكد من فتح لوحة التحكم من سيرفر التطبيق.'
     );
   }
 
@@ -168,10 +122,13 @@ async function authedFetch<T>(
 export const whatsappApi = {
   getStatus: (user: User) => authedFetch<WaStatusSnapshot>(user, '/api/whatsapp/status'),
 
-  connect: (user: User, resetSession = false) =>
+  connect: (user: User, opts?: { resetSession?: boolean; phone?: string }) =>
     authedFetch<WaStatusSnapshot>(user, '/api/whatsapp/connect', {
       method: 'POST',
-      body: JSON.stringify({ resetSession }),
+      body: JSON.stringify({
+        resetSession: opts?.resetSession === true,
+        ...(opts?.phone ? { phone: opts.phone } : {}),
+      }),
     }),
 
   disconnect: (user: User, logout = false) =>

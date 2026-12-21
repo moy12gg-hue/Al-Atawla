@@ -31,9 +31,11 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
+  CashierRecord,
   Category,
   Coupon,
   DayShift,
+  DeliveryZone,
   ItemAddon,
   ItemBadge,
   ItemVariant,
@@ -42,6 +44,7 @@ import type {
   OrderRecord,
   OrderStatus,
   RestaurantSettings,
+  StaffRole,
 } from '../types';
 import { formatCurrency, strings } from '../lib/i18n';
 import { IMG_GRILLS } from '../data/seedMenu';
@@ -60,13 +63,14 @@ interface AdminDashboardProps {
   lang: Language;
   authReady: boolean;
   user: User | null;
-  isAdmin: boolean;
+  staffRole: StaffRole | null;
   isDbEmpty: boolean;
   categories: Category[];
   items: MenuItem[];
   orders: OrderRecord[];
   dayShifts: DayShift[];
   coupons: Coupon[];
+  cashiers: CashierRecord[];
   settings: RestaurantSettings;
   onGoogleLogin: () => Promise<void>;
   onEmailPasswordLogin: (email: string, password: string) => Promise<void>;
@@ -87,6 +91,13 @@ interface AdminDashboardProps {
   onDeleteDayShift: (shiftId: string, ordersInShift: OrderRecord[]) => Promise<void>;
   onUpsertCoupon: (coupon: Coupon) => Promise<void>;
   onDeleteCoupon: (code: string) => Promise<void>;
+  onUpsertCashier: (
+    email: string,
+    name: string,
+    active: boolean,
+    isExisting: boolean
+  ) => Promise<void>;
+  onDeleteCashier: (email: string) => Promise<void>;
   onSaveSettings: (settings: RestaurantSettings) => Promise<void>;
   onResetDefaults: () => Promise<void>;
 }
@@ -131,13 +142,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   lang,
   authReady,
   user,
-  isAdmin,
+  staffRole,
   isDbEmpty,
   categories,
   items,
   orders,
   dayShifts,
   coupons,
+  cashiers,
   settings,
   onGoogleLogin,
   onEmailPasswordLogin,
@@ -158,9 +170,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onDeleteDayShift,
   onUpsertCoupon,
   onDeleteCoupon,
+  onUpsertCashier,
+  onDeleteCashier,
   onSaveSettings,
   onResetDefaults,
 }) => {
+  const isOwnerAdmin = staffRole === 'admin';
+  const hasStaffAccess = staffRole === 'admin' || staffRole === 'cashier';
   const t = strings[lang];
   const [signingIn, setSigningIn] = useState(false);
   const [loginError, setLoginError] = useState('');
@@ -199,9 +215,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [editingCat, setEditingCat] = useState<Category | null>(null);
   const [draftSettings, setDraftSettings] = useState<RestaurantSettings>(settings);
   const [deliveryFeeInput, setDeliveryFeeInput] = useState<string>(() => String(settings.deliveryFee));
+  const [minOrderInput, setMinOrderInput] = useState<string>(() =>
+    String(settings.minOrderAmount ?? 0)
+  );
+  const [zoneFeeInputs, setZoneFeeInputs] = useState<Record<string, string>>({});
+  const [togglingAutoWa, setTogglingAutoWa] = useState(false);
 
   useEffect(() => {
-    if (!isAdmin) {
+    if (staffRole === 'cashier' && tab !== 'orders') {
+      setTab('orders');
+    }
+  }, [staffRole, tab]);
+
+  useEffect(() => {
+    if (!hasStaffAccess) {
       seenOrderIdsRef.current = null;
       return;
     }
@@ -219,7 +246,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setNewOrderAlertRef(brandNew[0].reference);
       if (soundEnabled) playNewOrderChime();
     }
-  }, [orders, isAdmin, soundEnabled]);
+  }, [orders, hasStaffAccess, soundEnabled]);
 
   const handleToggleSound = () => {
     const next = !soundEnabled;
@@ -400,7 +427,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   }
 
-  if (!user || !isAdmin) {
+  if (!user || !hasStaffAccess) {
     return (
       <div className="min-h-dvh bg-[#0A0A0A] text-[#F5F2EA] flex flex-col items-center justify-center p-4">
         <div className="w-full max-w-md rounded-3xl border gold-border bg-[#121212] p-6 sm:p-8 shadow-2xl space-y-6">
@@ -412,7 +439,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <p className="text-sm text-[#F5F2EA]/65 leading-relaxed">{t.adminLoginSubtitle}</p>
           </div>
 
-          {user && !isAdmin ? (
+          {user && !hasStaffAccess ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-red-400/35 bg-red-500/10 p-4 text-sm text-red-200 leading-relaxed space-y-1">
                 <p className="font-semibold" dir="ltr">{user.email}</p>
@@ -724,7 +751,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+  const allTabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: t.tabOverview, icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'orders', label: t.tabOrders, icon: <ShoppingBag className="h-4 w-4" /> },
     { id: 'items', label: t.tabItems, icon: <Package className="h-4 w-4" /> },
@@ -733,6 +760,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'tools', label: t.tabTools, icon: <Wrench className="h-4 w-4" /> },
     { id: 'settings', label: t.tabSettings, icon: <Settings className="h-4 w-4" /> },
   ];
+  const tabs = isOwnerAdmin ? allTabs : allTabs.filter((item) => item.id === 'orders');
+
+  const handleToggleAutoWa = async () => {
+    if (!isOwnerAdmin || togglingAutoWa) return;
+    setTogglingAutoWa(true);
+    try {
+      const next = !settings.autoWhatsappOnStatus;
+      await onSaveSettings({ ...settings, autoWhatsappOnStatus: next });
+      showToast(t.savedSuccess);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setTogglingAutoWa(false);
+    }
+  };
 
   const handleSendOrderWaUpdate = async (order: OrderRecord) => {
     if (!user || sendingWaOrderId) return;
@@ -787,23 +829,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <BrandLogo settings={settings} lang={lang} size="sm" />
             <span className="hidden sm:inline text-xs text-[#F5F2EA]/50 border-s border-white/15 ps-3">
-              {t.adminLoginTitle}
+              {t.adminLoginTitle} · {isOwnerAdmin ? t.adminRoleBadge : t.cashierRoleBadge}
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={togglingStoreOpen}
-              onClick={() => void handleQuickToggleOpen()}
-              className={`rounded-lg border px-2.5 h-9 text-[11px] sm:text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                settings.isOpen === false
-                  ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
-                  : 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300'
-              }`}
-            >
-              {settings.isOpen === false ? t.restaurantClosed : t.restaurantOpen}
-            </button>
+            {isOwnerAdmin && (
+              <button
+                type="button"
+                disabled={togglingStoreOpen}
+                onClick={() => void handleQuickToggleOpen()}
+                className={`rounded-lg border px-2.5 h-9 text-[11px] sm:text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                  settings.isOpen === false
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                    : 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300'
+                }`}
+              >
+                {settings.isOpen === false ? t.restaurantClosed : t.restaurantOpen}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleToggleSound}
@@ -852,6 +896,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 if (item.id === 'settings') {
                   setDraftSettings(settings);
                   setDeliveryFeeInput(String(settings.deliveryFee));
+                  setMinOrderInput(String(settings.minOrderAmount ?? 0));
+                  const zMap: Record<string, string> = {};
+                  for (const z of settings.deliveryZones ?? []) {
+                    zMap[z.id] = String(z.fee);
+                  }
+                  setZoneFeeInputs(zMap);
                 }
               }}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer min-h-[40px] ${
@@ -920,7 +970,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       )}
 
       <main className="mx-auto max-w-7xl px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-        {isDbEmpty && (
+        {isOwnerAdmin && isDbEmpty && (
           <div className="rounded-2xl border gold-border-strong bg-[#16140E] p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-[#F2D675] font-bold text-sm">
@@ -1034,7 +1084,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                 </div>
 
+                {isOwnerAdmin && (
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={togglingAutoWa}
+                    onClick={() => void handleToggleAutoWa()}
+                    title={t.autoWhatsappHint}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold cursor-pointer min-h-[40px] disabled:opacity-50 ${
+                      settings.autoWhatsappOnStatus
+                        ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/15 bg-[#181715] text-[#F5F2EA]/75 hover:border-emerald-400/35'
+                    }`}
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    <span>{t.autoWhatsappToggle}</span>
+                  </button>
                   <button
                     type="button"
                     disabled={baseOrdersForView.length === 0}
@@ -1084,6 +1149,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span>{t.startNewDay}</span>
                   </button>
                 </div>
+                )}
               </div>
 
               {ordersView === 'current' && (
@@ -1261,15 +1327,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             >
                               <Printer className="h-4 w-4" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteShiftId(shift.id)}
-                              aria-label={t.deleteDayWithOrders}
-                              title={t.deleteDayWithOrders}
-                              className="flex h-9 w-9 items-center justify-center rounded-xl border border-red-400/30 text-red-300 hover:bg-red-500/15 cursor-pointer shrink-0"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            {isOwnerAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteShiftId(shift.id)}
+                                aria-label={t.deleteDayWithOrders}
+                                title={t.deleteDayWithOrders}
+                                className="flex h-9 w-9 items-center justify-center rounded-xl border border-red-400/30 text-red-300 hover:bg-red-500/15 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1352,8 +1420,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <p className="text-xs text-[#F5F2EA]/65" dir="ltr">
                                 {order.customerPhone}
                               </p>
+                              {order.deliveryZone && (
+                                <p className="mt-1 text-xs font-medium text-[#F2D675]/85">
+                                  {order.deliveryZone}
+                                </p>
+                              )}
                               {order.address && (
-                                <p className="mt-1 text-xs text-[#F5F2EA]/70">{order.address}</p>
+                                <p className="mt-0.5 text-xs text-[#F5F2EA]/70">{order.address}</p>
                               )}
                             </div>
 
@@ -1375,6 +1448,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     try {
                                       await onUpdateOrderStatus(order.id, order.reference, nextStatus);
                                       showToast(t.savedSuccess);
+                                      if (isOwnerAdmin && settings.autoWhatsappOnStatus) {
+                                        void handleSendOrderWaUpdate({ ...order, status: nextStatus });
+                                      }
                                     } catch (err) {
                                       showError(err);
                                     }
@@ -1386,16 +1462,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <option value="completed">{t.statusCompleted}</option>
                                   <option value="cancelled">{t.statusCancelled}</option>
                                 </select>
-                                <button
-                                  type="button"
-                                  disabled={sendingWaOrderId === order.id}
-                                  onClick={() => void handleSendOrderWaUpdate(order)}
-                                  aria-label={lang === 'ar' ? 'إرسال تحديث واتساب' : 'Send WhatsApp update'}
-                                  title={lang === 'ar' ? 'إرسال تحديث واتساب تلقائي' : 'Send automated WhatsApp update'}
-                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer shrink-0"
-                                >
-                                  <MessageCircle className="h-3.5 w-3.5" />
-                                </button>
+                                {isOwnerAdmin && (
+                                  <button
+                                    type="button"
+                                    disabled={sendingWaOrderId === order.id}
+                                    onClick={() => void handleSendOrderWaUpdate(order)}
+                                    aria-label={lang === 'ar' ? 'إرسال تحديث واتساب' : 'Send WhatsApp update'}
+                                    title={lang === 'ar' ? 'إرسال تحديث واتساب تلقائي' : 'Send automated WhatsApp update'}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer shrink-0"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => printOrderReceipt(order, settings, lang)}
@@ -1405,15 +1483,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 >
                                   <Printer className="h-3.5 w-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteOrderId(order.id)}
-                                  aria-label={t.delete}
-                                  title={t.delete}
-                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/30 text-red-300 hover:bg-red-500/15 cursor-pointer shrink-0"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                {isOwnerAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteOrderId(order.id)}
+                                    aria-label={t.delete}
+                                    title={t.delete}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/30 text-red-300 hover:bg-red-500/15 cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -1741,26 +1821,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           />
         )}
 
-        {tab === 'tools' && (
+        {tab === 'tools' && isOwnerAdmin && (
           <AdminToolsTab
             lang={lang}
             settings={settings}
             coupons={coupons}
+            cashiers={cashiers}
             onUpsertCoupon={onUpsertCoupon}
             onDeleteCoupon={onDeleteCoupon}
+            onUpsertCashier={onUpsertCashier}
+            onDeleteCashier={onDeleteCashier}
             onShowToast={showToast}
             onShowError={showError}
           />
         )}
 
-        {tab === 'settings' && (
+        {tab === 'settings' && isOwnerAdmin && (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               try {
+                const cleanedZones: DeliveryZone[] = (draftSettings.deliveryZones ?? [])
+                  .filter((z) => z.nameAr.trim() || z.nameEn.trim())
+                  .map((z, idx) => ({
+                    id: z.id || `zone-${Date.now()}-${idx}`,
+                    nameAr: (z.nameAr || z.nameEn).trim().slice(0, LIMITS.zoneNameMax),
+                    nameEn: (z.nameEn || z.nameAr).trim().slice(0, LIMITS.zoneNameMax),
+                    fee: parsePriceValue(zoneFeeInputs[z.id] ?? String(z.fee), 1000),
+                  }));
                 await onSaveSettings({
                   ...draftSettings,
                   deliveryFee: parsePriceValue(deliveryFeeInput, 1000),
+                  minOrderAmount: parsePriceValue(minOrderInput, LIMITS.minOrderAmountMax),
+                  deliveryZones: cleanedZones,
                 });
                 showToast(t.savedSuccess);
               } catch (err) {
@@ -1904,7 +1997,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </label>
               <label className="space-y-1.5 text-sm">
-                <span>رسوم التوصيل (ج.م)</span>
+                <span>رسوم التوصيل الافتراضية (ج.م)</span>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -1915,6 +2008,179 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm text-start tabular-nums"
                 />
               </label>
+              <label className="space-y-1.5 text-sm">
+                <span>الحد الأدنى لطلبات التوصيل (ج.م)</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  placeholder="0"
+                  value={minOrderInput}
+                  onChange={(e) => setMinOrderInput(normalizeNumericInput(e.target.value))}
+                  className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm text-start tabular-nums"
+                />
+              </label>
+              <label className="space-y-1.5 text-sm">
+                <span>وقت التوصيل المتوقع (عربي)</span>
+                <input
+                  type="text"
+                  maxLength={LIMITS.estimatedDeliveryMax}
+                  placeholder="مثال: 35 - 45 دقيقة"
+                  value={draftSettings.estimatedDeliveryAr ?? ''}
+                  onChange={(e) =>
+                    setDraftSettings({ ...draftSettings, estimatedDeliveryAr: e.target.value })
+                  }
+                  className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm"
+                />
+              </label>
+              <label className="space-y-1.5 text-sm">
+                <span>Estimated Delivery (English)</span>
+                <input
+                  type="text"
+                  maxLength={LIMITS.estimatedDeliveryMax}
+                  placeholder="e.g. 35 - 45 mins"
+                  value={draftSettings.estimatedDeliveryEn ?? ''}
+                  onChange={(e) =>
+                    setDraftSettings({ ...draftSettings, estimatedDeliveryEn: e.target.value })
+                  }
+                  className="w-full rounded-xl border border-white/10 bg-[#181715] px-3.5 py-2.5 text-sm"
+                />
+              </label>
+              <div className="sm:col-span-2 rounded-xl border gold-border bg-[#181715] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-bold text-[#F2D675]">{t.autoWhatsappToggle}</p>
+                    <p className="text-xs text-[#F5F2EA]/60">{t.autoWhatsappHint}</p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draftSettings.autoWhatsappOnStatus)}
+                      onChange={(e) =>
+                        setDraftSettings({
+                          ...draftSettings,
+                          autoWhatsappOnStatus: e.target.checked,
+                        })
+                      }
+                      className="h-4 w-4 accent-[#25D366]"
+                    />
+                    <span>{draftSettings.autoWhatsappOnStatus ? t.activeLabel : t.pausedLabel}</span>
+                  </label>
+                </div>
+              </div>
+              <div className="sm:col-span-2 rounded-xl border border-white/10 bg-[#181715] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-bold text-[#F2D675]">
+                      {lang === 'ar' ? 'مناطق التوصيل وأسعارها' : 'Delivery Zones & Fees'}
+                    </p>
+                    <p className="text-xs text-[#F5F2EA]/60">
+                      {lang === 'ar'
+                        ? 'لو ضفت مناطق، العميل هيختار منطقته ويتحسب سعر التوصيل تلقائياً.'
+                        : 'When zones are added, customers pick their area and the fee updates automatically.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newZone: DeliveryZone = {
+                        id: `zone-${Date.now()}`,
+                        nameAr: '',
+                        nameEn: '',
+                        fee: settings.deliveryFee,
+                      };
+                      setDraftSettings({
+                        ...draftSettings,
+                        deliveryZones: [...(draftSettings.deliveryZones ?? []), newZone],
+                      });
+                      setZoneFeeInputs((prev) => ({
+                        ...prev,
+                        [newZone.id]: String(newZone.fee),
+                      }));
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border gold-border bg-[#D4AF37]/10 px-3 py-1.5 text-xs font-bold text-[#F2D675] hover:bg-[#D4AF37]/20 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{lang === 'ar' ? 'إضافة منطقة' : 'Add Zone'}</span>
+                  </button>
+                </div>
+                {(draftSettings.deliveryZones ?? []).length === 0 ? (
+                  <p className="text-xs text-[#F5F2EA]/45">
+                    {lang === 'ar'
+                      ? 'لا توجد مناطق محددة — يتم استخدام رسوم التوصيل الافتراضية.'
+                      : 'No zones configured — using the default delivery fee.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(draftSettings.deliveryZones ?? []).map((zone) => (
+                      <div
+                        key={zone.id}
+                        className="grid gap-2 sm:grid-cols-[1fr_1fr_96px_auto] items-center rounded-xl border border-white/10 bg-[#121212] p-2.5"
+                      >
+                        <input
+                          type="text"
+                          value={zone.nameAr}
+                          maxLength={LIMITS.zoneNameMax}
+                          placeholder="اسم المنطقة (عربي)"
+                          onChange={(e) =>
+                            setDraftSettings({
+                              ...draftSettings,
+                              deliveryZones: (draftSettings.deliveryZones ?? []).map((z) =>
+                                z.id === zone.id ? { ...z, nameAr: e.target.value } : z
+                              ),
+                            })
+                          }
+                          className="rounded-lg border border-white/10 bg-[#181715] px-2.5 py-2 text-xs text-[#F5F2EA]"
+                        />
+                        <input
+                          type="text"
+                          value={zone.nameEn}
+                          maxLength={LIMITS.zoneNameMax}
+                          placeholder="Zone name (EN)"
+                          onChange={(e) =>
+                            setDraftSettings({
+                              ...draftSettings,
+                              deliveryZones: (draftSettings.deliveryZones ?? []).map((z) =>
+                                z.id === zone.id ? { ...z, nameEn: e.target.value } : z
+                              ),
+                            })
+                          }
+                          className="rounded-lg border border-white/10 bg-[#181715] px-2.5 py-2 text-xs text-[#F5F2EA]"
+                        />
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          dir="ltr"
+                          placeholder="Fee"
+                          value={zoneFeeInputs[zone.id] ?? String(zone.fee)}
+                          onChange={(e) =>
+                            setZoneFeeInputs((prev) => ({
+                              ...prev,
+                              [zone.id]: normalizeNumericInput(e.target.value),
+                            }))
+                          }
+                          className="rounded-lg border border-white/10 bg-[#181715] px-2.5 py-2 text-xs text-[#F5F2EA] text-start tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftSettings({
+                              ...draftSettings,
+                              deliveryZones: (draftSettings.deliveryZones ?? []).filter(
+                                (z) => z.id !== zone.id
+                              ),
+                            })
+                          }
+                          aria-label={t.delete}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/30 text-red-300 hover:bg-red-500/15 cursor-pointer justify-self-end"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
               <label className="space-y-1.5 text-sm sm:col-span-2">
                 <span>العنوان (عربي)</span>
                 <input

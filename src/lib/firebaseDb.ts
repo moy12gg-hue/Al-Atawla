@@ -17,10 +17,12 @@ import {
 } from 'firebase/firestore';
 import type {
   CartItem,
+  CashierRecord,
   Category,
   Coupon,
   CouponType,
   DayShift,
+  DeliveryZone,
   ItemAddon,
   ItemBadge,
   MenuItem,
@@ -29,6 +31,7 @@ import type {
   OrderStatusTracker,
   RestaurantSettings,
   Review,
+  StaffRole,
 } from '../types';
 import {
   clampStr,
@@ -48,6 +51,7 @@ const COLLECTIONS = {
   reviews: 'reviews',
   dayShifts: 'dayShifts',
   coupons: 'coupons',
+  cashiers: 'cashiers',
   admins: 'admins',
   users: 'users',
 } as const;
@@ -88,12 +92,32 @@ function buildSettingsPayload(settings: RestaurantSettings) {
     isOpen: settings.isOpen !== false,
     closedMessageAr: clampStr(settings.closedMessageAr, LIMITS.closedMsgMax),
     closedMessageEn: clampStr(settings.closedMessageEn, LIMITS.closedMsgMax),
+    autoWhatsappOnStatus: Boolean(settings.autoWhatsappOnStatus),
+    minOrderAmount: Math.max(
+      0,
+      Math.min(LIMITS.minOrderAmountMax, Number(settings.minOrderAmount) || 0)
+    ),
+    estimatedDeliveryAr: clampStr(settings.estimatedDeliveryAr, LIMITS.estimatedDeliveryMax),
+    estimatedDeliveryEn: clampStr(settings.estimatedDeliveryEn, LIMITS.estimatedDeliveryMax),
+    deliveryZones: sanitizeDeliveryZones(settings.deliveryZones),
     updatedAt: serverTimestamp(),
   };
   if (settings.logoUrl && settings.logoUrl.length <= LIMITS.imageUrlMax) {
     payload.logoUrl = settings.logoUrl;
   }
   return payload;
+}
+
+function sanitizeDeliveryZones(zones?: DeliveryZone[]): DeliveryZone[] {
+  return (zones ?? [])
+    .slice(0, LIMITS.maxDeliveryZones)
+    .map((z, idx) => ({
+      id: sanitizeId(z.id || `zone-${idx}`, 'zone'),
+      nameAr: clampStr(z.nameAr, LIMITS.zoneNameMax),
+      nameEn: clampStr(z.nameEn || z.nameAr, LIMITS.zoneNameMax),
+      fee: Math.max(0, Math.min(1000, Number(z.fee) || 0)),
+    }))
+    .filter((z) => z.nameAr.length > 0 && z.nameEn.length > 0);
 }
 
 function buildCategoryPayload(cat: Category) {
@@ -224,6 +248,17 @@ export async function fetchCatalog(): Promise<CatalogSnapshot> {
         closedMessageEn: settingsSnap.data().closedMessageEn
           ? String(settingsSnap.data().closedMessageEn)
           : undefined,
+        autoWhatsappOnStatus: Boolean(settingsSnap.data().autoWhatsappOnStatus),
+        minOrderAmount: Number(settingsSnap.data().minOrderAmount ?? 0),
+        estimatedDeliveryAr: settingsSnap.data().estimatedDeliveryAr
+          ? String(settingsSnap.data().estimatedDeliveryAr)
+          : undefined,
+        estimatedDeliveryEn: settingsSnap.data().estimatedDeliveryEn
+          ? String(settingsSnap.data().estimatedDeliveryEn)
+          : undefined,
+        deliveryZones: Array.isArray(settingsSnap.data().deliveryZones)
+          ? (settingsSnap.data().deliveryZones as DeliveryZone[])
+          : undefined,
       } satisfies RestaurantSettings)
     : null;
 
@@ -276,6 +311,22 @@ export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function checkUserRole(user: User | null): Promise<StaffRole | null> {
+  if (!user || !user.emailVerified) return null;
+  if (await checkUserIsAdmin(user)) return 'admin';
+  const emailLower = (user.email ?? '').trim().toLowerCase();
+  if (!emailLower) return null;
+  try {
+    const snap = await getDoc(doc(db, COLLECTIONS.cashiers, emailLower));
+    if (snap.exists() && snap.data().active === true) {
+      return 'cashier';
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -403,6 +454,9 @@ export async function createOrderInDb(order: OrderRecord, ownerUid?: string): Pr
   } else if (discount > 0) {
     orderPayload.discount = discount;
   }
+  if (order.orderType === 'delivery' && order.deliveryZone) {
+    orderPayload.deliveryZone = clampStr(order.deliveryZone, LIMITS.deliveryZoneMax);
+  }
   if (order.orderType === 'delivery' && order.address) {
     orderPayload.address = clampStr(order.address, LIMITS.orderAddressMax);
   }
@@ -454,6 +508,7 @@ export function subscribeAdminOrders(
           customerName: String(data.customerName ?? ''),
           customerPhone: String(data.customerPhone ?? ''),
           orderType: data.orderType === 'pickup' ? 'pickup' : 'delivery',
+          deliveryZone: data.deliveryZone ? String(data.deliveryZone) : undefined,
           address: data.address ? String(data.address) : undefined,
           notes: data.notes ? String(data.notes) : undefined,
           items: Array.isArray(data.items) ? (data.items as CartItem[]) : [],
@@ -840,6 +895,91 @@ export async function deleteCouponInDb(rawCode: string): Promise<void> {
   const path = `${COLLECTIONS.coupons}/${code}`;
   try {
     await deleteDoc(doc(db, COLLECTIONS.coupons, code));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function normalizeCashierEmail(raw: string): string {
+  return raw.trim().toLowerCase().slice(0, LIMITS.cashierEmailMax);
+}
+
+export function subscribeCashiers(
+  onData: (cashiers: CashierRecord[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, COLLECTIONS.cashiers), limit(100));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const cashiers: CashierRecord[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            email: String(data.email ?? d.id),
+            name: String(data.name ?? ''),
+            active: Boolean(data.active),
+            addedAt: toIsoString(data.addedAt),
+          };
+        })
+        .sort((a, b) => a.email.localeCompare(b.email));
+      onData(cashiers);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.cashiers);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function upsertCashierInDb(
+  rawEmail: string,
+  name: string,
+  active: boolean,
+  isExisting = false
+): Promise<void> {
+  const email = normalizeCashierEmail(rawEmail);
+  const cleanName = clampStr(name, LIMITS.cashierNameMax);
+  if (!email || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) {
+    throw new Error('Invalid cashier email');
+  }
+  if (!cleanName) throw new Error('Cashier name is required');
+  const path = `${COLLECTIONS.cashiers}/${email}`;
+  try {
+    const ref = doc(db, COLLECTIONS.cashiers, email);
+    if (isExisting) {
+      await setDoc(
+        ref,
+        {
+          name: cleanName,
+          active: Boolean(active),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } else {
+      await setDoc(ref, {
+        email,
+        name: cleanName,
+        active: Boolean(active),
+        addedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCashierInDb(rawEmail: string): Promise<void> {
+  const email = normalizeCashierEmail(rawEmail);
+  if (!email) return;
+  const path = `${COLLECTIONS.cashiers}/${email}`;
+  try {
+    await deleteDoc(doc(db, COLLECTIONS.cashiers, email));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
