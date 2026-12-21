@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Heart, Plus, Star } from 'lucide-react';
+import { Check, Heart, Minus, Plus, Star } from 'lucide-react';
 import type { ItemRatingSummary, Language, MenuItem, RestaurantSettings } from '../types';
 import { formatCurrency, strings } from '../lib/i18n';
 import { FoodImage } from './FoodImage';
@@ -9,11 +9,13 @@ interface MenuCardProps {
   lang: Language;
   settings: RestaurantSettings;
   isFavorite: boolean;
+  cartQty: number;
   ratingSummary?: ItemRatingSummary;
   onToggleFavorite: (itemId: string) => void;
   onOpenDetail: (item: MenuItem) => void;
   onOpenReviews: (item: MenuItem) => void;
   onQuickAdd: (item: MenuItem, sourceRect?: DOMRect) => void;
+  onUpdateItemQty: (itemId: string, delta: number) => void;
 }
 
 export const MenuCard: React.FC<MenuCardProps> = React.memo(({
@@ -21,11 +23,13 @@ export const MenuCard: React.FC<MenuCardProps> = React.memo(({
   lang,
   settings,
   isFavorite,
+  cartQty,
   ratingSummary,
   onToggleFavorite,
   onOpenDetail,
   onOpenReviews,
   onQuickAdd,
+  onUpdateItemQty,
 }) => {
   const t = strings[lang];
   const [justAdded, setJustAdded] = useState(false);
@@ -86,9 +90,11 @@ export const MenuCard: React.FC<MenuCardProps> = React.memo(({
       }}
       role="button"
       tabIndex={0}
-      className={`group flex flex-col rounded-2xl border p-2.5 sm:p-3 text-start cursor-pointer transition-all duration-300 ease-out will-change-transform focus-visible:outline-none focus-visible:border-[#D4AF37]/80 focus-visible:shadow-[0_0_24px_-4px_rgba(212,175,55,0.38)] ${
+      className={`group flex flex-col rounded-2xl border p-2.5 sm:p-3 text-start cursor-pointer transition-all duration-200 ease-out will-change-transform focus-visible:outline-none focus-visible:border-[#D4AF37]/80 focus-visible:shadow-[0_0_24px_-4px_rgba(212,175,55,0.38)] ${
         item.available
-          ? 'border-white/[0.08] bg-[#121212] hover:scale-[1.015] hover:border-[#D4AF37]/70 hover:bg-[#161512] hover:shadow-[0_10px_28px_-10px_rgba(0,0,0,0.75),0_0_22px_-4px_rgba(212,175,55,0.35),inset_0_0_0_1px_rgba(242,214,117,0.16)] active:scale-[1.005]'
+          ? cartQty > 0
+            ? 'border-[#D4AF37]/45 bg-[#151410] hover:-translate-y-[2px] hover:border-[#D4AF37]/75 hover:shadow-[0_12px_28px_-12px_rgba(212,175,55,0.32)]'
+            : 'border-white/[0.08] bg-[#121212] hover:-translate-y-[2px] hover:border-[#D4AF37]/65 hover:bg-[#161512] hover:shadow-[0_12px_28px_-12px_rgba(0,0,0,0.75),0_0_20px_-6px_rgba(212,175,55,0.28)]'
           : 'border-white/[0.05] bg-[#101010] opacity-65'
       }`}
     >
@@ -158,22 +164,60 @@ export const MenuCard: React.FC<MenuCardProps> = React.memo(({
             <Heart className={`h-3.5 w-3.5 ${isFavorite ? 'fill-[#D4AF37] text-[#F2D675]' : ''}`} />
           </button>
 
-          <button
-            type="button"
-            disabled={!item.available}
-            aria-label={item.available ? t.addToCart : t.unavailable}
-            title={item.available ? t.addToCart : t.unavailable}
-            onClick={handleAdd}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
-              !item.available
-                ? 'bg-white/10 text-[#F5F2EA]/35 cursor-not-allowed'
-                : justAdded
-                ? 'bg-emerald-600 text-white'
-                : 'gold-gradient-bg text-[#0A0A0A] hover:brightness-105 active:scale-95 cursor-pointer'
-            }`}
-          >
-            {justAdded ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4 stroke-[2.5]" />}
-          </button>
+          {!hasVariants && item.available && cartQty > 0 ? (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex h-9 items-center gap-0.5 rounded-full border border-[#D4AF37]/60 bg-[#1B1810] p-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                aria-label="-"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateItemQty(item.id, -1);
+                }}
+                className="flex h-8 w-7 items-center justify-center rounded-full text-[#F5F2EA] hover:bg-white/10 active:scale-95 cursor-pointer"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-4 text-center text-xs font-bold text-[#F2D675] tabular-nums">
+                {cartQty}
+              </span>
+              <button
+                type="button"
+                aria-label="+"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateItemQty(item.id, 1);
+                }}
+                className="flex h-8 w-7 items-center justify-center rounded-full gold-gradient-bg text-[#0A0A0A] hover:brightness-105 active:scale-95 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={!item.available}
+              aria-label={item.available ? t.addToCart : t.unavailable}
+              title={item.available ? t.addToCart : t.unavailable}
+              onClick={handleAdd}
+              className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+                !item.available
+                  ? 'bg-white/10 text-[#F5F2EA]/35 cursor-not-allowed'
+                  : justAdded
+                  ? 'bg-emerald-600 text-white'
+                  : 'gold-gradient-bg text-[#0A0A0A] hover:brightness-105 active:scale-95 cursor-pointer'
+              }`}
+            >
+              {justAdded ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4 stroke-[2.5]" />}
+              {cartQty > 0 && hasVariants && (
+                <span className="absolute -top-1 -end-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#0A0A0A] px-1 text-[10px] font-bold text-[#F2D675] border border-[#D4AF37]/80 tabular-nums">
+                  {cartQty}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       </div>
 

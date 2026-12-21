@@ -21,6 +21,7 @@ interface CartDrawerProps {
   onUpdateQty: (cartKey: string, delta: number) => void;
   onChangeItemVariant: (cartKey: string, variant: ItemVariant) => void;
   onRemoveItem: (cartKey: string) => void;
+  onQuickAddItem: (item: MenuItem) => void;
   onProceedCheckout: () => void;
 }
 
@@ -34,6 +35,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onUpdateQty,
   onChangeItemVariant,
   onRemoveItem,
+  onQuickAddItem,
   onProceedCheckout,
 }) => {
   const t = strings[lang];
@@ -41,6 +43,26 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const deliveryFee = items.length > 0 ? settings.deliveryFee : 0;
   const total = subtotal + deliveryFee;
   const isStoreClosed = settings.isOpen === false;
+
+  const cartItemIds = new Set(items.map((i) => i.itemId));
+  const upsellCandidates = menuItems.filter((m) => {
+    if (!m.available || cartItemIds.has(m.id)) return false;
+    const cat = m.categoryId.toLowerCase();
+    const label = `${m.nameAr} ${m.nameEn}`.toLowerCase();
+    return (
+      cat.includes('appetizer') ||
+      cat.includes('side') ||
+      cat.includes('drink') ||
+      /طحينة|ثومية|بطاطس|سلطة|عيش|أرز|ارز|كولا|بيبسي|مياه|fries|tahini|toumeya|salad|rice|bread|cola/.test(
+        label
+      )
+    );
+  });
+  const upsellItems = (
+    upsellCandidates.length > 0
+      ? upsellCandidates
+      : menuItems.filter((m) => m.available && !cartItemIds.has(m.id) && !(m.variants && m.variants.length > 0))
+  ).slice(0, 6);
 
   return (
     <AnimatePresence>
@@ -217,6 +239,46 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </div>
 
                 <div className="border-t border-white/10 bg-[#121210] p-5 pb-safe space-y-4">
+                  {upsellItems.length > 0 && (
+                    <div className="space-y-2 border-b border-white/[0.08] pb-3.5">
+                      <p className="text-xs font-bold text-[#F2D675]">{t.completeMealTitle}</p>
+                      <div className="flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                        {upsellItems.map((extra) => {
+                          const extraPrice =
+                            extra.variants && extra.variants.length > 0
+                              ? Math.min(...extra.variants.map((v) => v.price))
+                              : extra.price;
+                          return (
+                            <button
+                              key={extra.id}
+                              type="button"
+                              onClick={() => onQuickAddItem(extra)}
+                              className="group flex shrink-0 items-center gap-2 rounded-xl border border-white/10 bg-[#181715] p-1.5 pe-2.5 text-start transition-colors hover:border-[#D4AF37]/50 cursor-pointer"
+                            >
+                              <FoodImage
+                                src={extra.imageUrl}
+                                alt={lang === 'ar' ? extra.nameAr : extra.nameEn}
+                                aspectClass="aspect-square"
+                                className="h-9 w-9 rounded-lg shrink-0"
+                              />
+                              <div className="min-w-0 max-w-[100px]">
+                                <p className="truncate text-[11px] font-semibold text-[#F5F2EA]">
+                                  {lang === 'ar' ? extra.nameAr : extra.nameEn}
+                                </p>
+                                <p className="text-[10px] font-bold text-[#F2D675] tabular-nums">
+                                  +{formatCurrency(extraPrice, lang, settings)}
+                                </p>
+                              </div>
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#D4AF37]/15 text-[#F2D675] group-hover:bg-[#D4AF37] group-hover:text-[#0A0A0A] transition-colors">
+                                <Plus className="h-3.5 w-3.5" />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-2 text-sm">
                     <div className="flex justify-between text-[#F5F2EA]/75">
                       <span>{t.subtotal}</span>

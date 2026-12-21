@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'framer-motion';
 import { Check, Clock } from 'lucide-react';
 import {
   onAuthStateChanged,
@@ -77,6 +78,11 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderTrackerModal } from './components/OrderTrackerModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { FlyToCartLayer, type FlyingCartItem } from './components/FlyToCartLayer';
+import { SplashScreen } from './components/SplashScreen';
+import { FeaturedCarousel } from './components/FeaturedCarousel';
+import { CategoryBanner } from './components/CategoryBanner';
+import { MobileCartBar } from './components/MobileCartBar';
+import { ReviewsShowcase } from './components/ReviewsShowcase';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => storage.getLanguage());
@@ -461,6 +467,32 @@ export default function App() {
     [cart]
   );
 
+  const cartSubtotal = useMemo(
+    () => cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
+    [cart]
+  );
+
+  const cartQtyByItemId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const line of cart) {
+      map[line.itemId] = (map[line.itemId] ?? 0) + line.quantity;
+    }
+    return map;
+  }, [cart]);
+
+  const featuredItems = useMemo(() => {
+    const available = items.filter((i) => i.available);
+    const badged = available.filter(
+      (i) => i.badges?.includes('best_seller') || i.badges?.includes('new')
+    );
+    if (badged.length >= 4) return badged.slice(0, 10);
+    const rated = [...available]
+      .filter((i) => (ratingSummaries[i.id]?.count ?? 0) > 0)
+      .sort((a, b) => (ratingSummaries[b.id]?.average ?? 0) - (ratingSummaries[a.id]?.average ?? 0));
+    const merged = Array.from(new Map([...badged, ...rated, ...available].map((i) => [i.id, i])).values());
+    return merged.slice(0, 10);
+  }, [items, ratingSummaries]);
+
   const launchFlyToCart = useCallback((imageUrl: string, sourceRect?: DOMRect) => {
     const prefersReduced =
       typeof window !== 'undefined' &&
@@ -573,6 +605,39 @@ export default function App() {
         .filter((line) => line.quantity > 0)
     );
   };
+
+  const updateItemCartQty = useCallback((itemId: string, delta: number) => {
+    setCart((prev) => {
+      // Find the matching simple/last line for this menu item
+      let targetIdx = -1;
+      for (let i = prev.length - 1; i >= 0; i -= 1) {
+        if (prev[i].itemId === itemId) {
+          targetIdx = i;
+          break;
+        }
+      }
+      if (targetIdx < 0) return prev;
+      const target = prev[targetIdx];
+      const nextQty = target.quantity + delta;
+      if (nextQty <= 0) {
+        return prev.filter((_, idx) => idx !== targetIdx);
+      }
+      return prev.map((line, idx) =>
+        idx === targetIdx ? { ...line, quantity: nextQty } : line
+      );
+    });
+  }, []);
+
+  const handleUpsellQuickAdd = useCallback(
+    (item: MenuItem) => {
+      const defaultVariant =
+        item.variants && item.variants.length > 0
+          ? [...item.variants].sort((a, b) => a.price - b.price)[0]
+          : undefined;
+      addToCart(item, defaultVariant, 1, '');
+    },
+    [addToCart]
+  );
 
   const updateCartItemVariant = useCallback((cartKey: string, nextVariant: ItemVariant) => {
     setCart((prev) => {
@@ -913,7 +978,8 @@ export default function App() {
   const t = strings[lang];
 
   return (
-    <div className="min-h-dvh bg-[#0A0A0A] text-[#F5F2EA]">
+    <div className={`min-h-dvh bg-[#0A0A0A] text-[#F5F2EA] ${cartCount > 0 ? 'pb-20 md:pb-0' : ''}`}>
+      <SplashScreen settings={settings} lang={lang} />
       <OfflineIndicator lang={lang} />
 
       <Header
@@ -967,6 +1033,16 @@ export default function App() {
         />
 
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-12 sm:space-y-16">
+          {!searchQuery.trim() && !showFavoritesOnly && featuredItems.length > 0 && (
+            <FeaturedCarousel
+              items={featuredItems}
+              lang={lang}
+              settings={settings}
+              onOpenDetail={handleOpenDetail}
+              onQuickAdd={handleQuickAdd}
+            />
+          )}
+
           {filteredByCategory.length === 0 ? (
             <div className="rounded-3xl border border-white/10 bg-[#121212] py-16 px-6 text-center space-y-3">
               <p className="text-lg font-bold text-[#F2D675]">
@@ -990,40 +1066,22 @@ export default function App() {
             </div>
           ) : (
             filteredByCategory.map(({ category, items: catItems }) => (
-              <section
+              <motion.section
                 key={category.id}
                 id={`cat-${category.id}`}
                 data-cat-section={category.id}
+                initial={{ opacity: 0, y: 14 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.05 }}
+                transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
                 className="scroll-mt-52 md:scroll-mt-44 space-y-4"
               >
-                <div className="space-y-1">
-                  <div className="flex items-baseline gap-3">
-                    <h2
-                      className={`text-2xl sm:text-[32px] font-bold gold-gradient-text leading-tight shrink-0 ${
-                        lang === 'en' ? 'font-display-en tracking-tight' : 'font-display-ar'
-                      }`}
-                    >
-                      {lang === 'ar' ? category.nameAr : category.nameEn}
-                    </h2>
-                    <span className="text-xs sm:text-sm text-[#D4AF37]/75 tabular-nums whitespace-nowrap shrink-0">
-                      {catItems.length}{' '}
-                      {lang === 'ar' ? (catItems.length === 1 ? 'صنف' : catItems.length <= 10 ? 'أصناف' : 'صنف') : catItems.length === 1 ? 'item' : 'items'}
-                    </span>
-                    <span
-                      className={`h-px flex-1 self-center ${
-                        lang === 'ar'
-                          ? 'bg-gradient-to-l from-[#D4AF37]/45 via-[#D4AF37]/15 to-transparent'
-                          : 'bg-gradient-to-r from-[#D4AF37]/45 via-[#D4AF37]/15 to-transparent'
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </div>
-                  {(category.noteAr || category.noteEn) && (
-                    <p className="text-xs sm:text-sm text-[#F5F2EA]/55 leading-relaxed">
-                      {lang === 'ar' ? category.noteAr : category.noteEn}
-                    </p>
-                  )}
-                </div>
+                <CategoryBanner
+                  category={category}
+                  itemCount={catItems.length}
+                  fallbackImage={catItems[0]?.imageUrl}
+                  lang={lang}
+                />
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 sm:gap-3">
                   {catItems.map((item) => (
@@ -1033,19 +1091,28 @@ export default function App() {
                       lang={lang}
                       settings={settings}
                       isFavorite={favoriteSet.has(item.id)}
+                      cartQty={cartQtyByItemId[item.id] ?? 0}
                       ratingSummary={ratingSummaries[item.id]}
                       onToggleFavorite={toggleFavorite}
                       onOpenDetail={handleOpenDetail}
                       onOpenReviews={handleOpenReviews}
                       onQuickAdd={handleQuickAdd}
+                      onUpdateItemQty={updateItemCartQty}
                     />
                   ))}
                 </div>
-              </section>
+              </motion.section>
             ))
           )}
         </div>
       </main>
+
+      <ReviewsShowcase
+        reviews={reviews}
+        items={items}
+        lang={lang}
+        onSelectDish={handleOpenDetail}
+      />
 
       <InfoFooter
         settings={settings}
@@ -1054,9 +1121,18 @@ export default function App() {
         onOpenTracker={() => openTracker()}
       />
 
+      <MobileCartBar
+        itemCount={cartCount}
+        subtotal={cartSubtotal}
+        lang={lang}
+        settings={settings}
+        onOpenCart={() => setCartOpen(true)}
+      />
+
       <FloatingActions
         lang={lang}
         settings={settings}
+        hasMobileCartBar={cartCount > 0}
       />
 
       <FlyToCartLayer items={flyingItems} onLand={handleFlyLand} />
@@ -1107,6 +1183,7 @@ export default function App() {
         onUpdateQty={updateCartQty}
         onChangeItemVariant={updateCartItemVariant}
         onRemoveItem={removeCartItem}
+        onQuickAddItem={handleUpsellQuickAdd}
         onProceedCheckout={() => {
           setCartOpen(false);
           setCheckoutOpen(true);

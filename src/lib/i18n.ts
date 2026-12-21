@@ -229,6 +229,12 @@ export const strings = {
     autoWhatsappHint: 'إرسال إشعار واتساب للعميل تلقائياً عند تغيير حالة الطلب',
     cashierRoleBadge: 'كاشير',
     adminRoleBadge: 'مدير',
+    featuredHeading: 'الأكثر مبيعاً وعروض اليوم',
+    featuredSubtitle: 'اختيارات عملاء العتاولة المفضلة — جاهزة على الفحم',
+    completeMealTitle: 'كمّل وجبتك',
+    mobileCartView: 'عرض السلة',
+    reviewsShowcaseTitle: 'آراء عملاء العتاولة',
+    reviewsShowcaseSubtitle: 'تقييمات حقيقية من زوارنا بعد تجربة أطباقنا',
   },
   en: {
     navMenu: 'Menu',
@@ -458,6 +464,12 @@ export const strings = {
     autoWhatsappHint: 'Automatically notify customer via WhatsApp when status changes',
     cashierRoleBadge: 'Cashier',
     adminRoleBadge: 'Admin',
+    featuredHeading: 'Best Sellers & Highlights',
+    featuredSubtitle: 'Crowd favorites from Al Atawla, grilled fresh to order',
+    completeMealTitle: 'Complete your meal',
+    mobileCartView: 'View Cart',
+    reviewsShowcaseTitle: 'Customer Reviews',
+    reviewsShowcaseSubtitle: 'Real feedback from guests who ordered from Al Atawla',
   },
 } as const;
 

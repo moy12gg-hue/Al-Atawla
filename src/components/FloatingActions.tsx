@@ -6,16 +6,22 @@ import { buildWhatsAppGreetingUrl } from '../lib/i18n';
 interface FloatingActionsProps {
   lang: Language;
   settings: RestaurantSettings;
+  hasMobileCartBar?: boolean;
 }
 
 export const FloatingActions: React.FC<FloatingActionsProps> = ({
   lang,
   settings,
+  hasMobileCartBar = false,
 }) => {
   const waUrl = buildWhatsAppGreetingUrl(lang, settings);
 
   return (
-    <div className="fixed bottom-4 sm:bottom-5 end-3.5 sm:end-4 z-30 flex flex-col items-center gap-2.5 pb-[env(safe-area-inset-bottom)]">
+    <div
+      className={`fixed end-3.5 sm:end-4 z-30 flex flex-col items-center gap-2.5 pb-[env(safe-area-inset-bottom)] transition-all duration-200 ${
+        hasMobileCartBar ? 'bottom-[78px] md:bottom-5' : 'bottom-4 sm:bottom-5'
+      }`}
+    >
       <a
         href={waUrl}
         target="_blank"
