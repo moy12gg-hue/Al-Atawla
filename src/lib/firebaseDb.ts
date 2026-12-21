@@ -18,6 +18,7 @@ import {
 import type {
   CartItem,
   Category,
+  DayShift,
   ItemBadge,
   MenuItem,
   OrderRecord,
@@ -42,6 +43,7 @@ const COLLECTIONS = {
   orders: 'orders',
   orderStatus: 'orderStatus',
   reviews: 'reviews',
+  dayShifts: 'dayShifts',
   admins: 'admins',
   users: 'users',
 } as const;
@@ -397,7 +399,7 @@ export function subscribeAdminOrders(
   const q = query(
     collection(db, COLLECTIONS.orders),
     orderBy('createdAt', 'desc'),
-    limit(150)
+    limit(500)
   );
   return onSnapshot(
     q,
@@ -457,6 +459,113 @@ export async function updateOrderStatusInDb(
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteOrderInDb(orderId: string, reference: string): Promise<void> {
+  const cleanOrderId = sanitizeId(orderId, 'ord');
+  const cleanRef = sanitizeId(reference.toUpperCase(), 'AT');
+  const path = `${COLLECTIONS.orders}/${cleanOrderId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, COLLECTIONS.orders, cleanOrderId));
+    batch.delete(doc(db, COLLECTIONS.orderStatus, cleanRef));
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeDayShifts(
+  onData: (shifts: DayShift[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, COLLECTIONS.dayShifts),
+    orderBy('closedAt', 'desc'),
+    limit(120)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const shifts: DayShift[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          label: String(data.label ?? ''),
+          startedAt: toIsoString(data.startedAt),
+          closedAt: toIsoString(data.closedAt),
+          orderCount: Math.max(0, Math.round(Number(data.orderCount) || 0)),
+          completedCount: Math.max(0, Math.round(Number(data.completedCount) || 0)),
+          cancelledCount: Math.max(0, Math.round(Number(data.cancelledCount) || 0)),
+          revenue: Math.max(0, Number(data.revenue) || 0),
+        };
+      });
+      onData(shifts);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.dayShifts);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export interface CreateDayShiftInput {
+  label: string;
+  startedAtMs: number;
+  orderCount: number;
+  completedCount: number;
+  cancelledCount: number;
+  revenue: number;
+}
+
+export async function createDayShiftInDb(input: CreateDayShiftInput): Promise<void> {
+  const randomPart = Math.random().toString(36).slice(2, 6);
+  const id = sanitizeId(`shift-${Date.now()}-${randomPart}`, 'shift');
+  const label = clampStr(input.label, LIMITS.shiftLabelMax) || new Date().toISOString().slice(0, 10);
+  const safeStartMs = Math.min(input.startedAtMs, Date.now());
+  const path = `${COLLECTIONS.dayShifts}/${id}`;
+  try {
+    await setDoc(doc(db, COLLECTIONS.dayShifts, id), {
+      id,
+      label,
+      startedAt: Timestamp.fromMillis(safeStartMs),
+      closedAt: serverTimestamp(),
+      orderCount: Math.max(0, Math.round(input.orderCount)),
+      completedCount: Math.max(0, Math.round(input.completedCount)),
+      cancelledCount: Math.max(0, Math.round(input.cancelledCount)),
+      revenue: Math.max(0, Math.round(input.revenue * 100) / 100),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteDayShiftWithOrdersInDb(
+  shiftId: string,
+  ordersInShift: OrderRecord[]
+): Promise<void> {
+  const cleanShiftId = sanitizeId(shiftId, 'shift');
+  const path = `${COLLECTIONS.dayShifts}/${cleanShiftId}`;
+  try {
+    const CHUNK = 150;
+    for (let i = 0; i < ordersInShift.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const order of ordersInShift.slice(i, i + CHUNK)) {
+        batch.delete(doc(db, COLLECTIONS.orders, sanitizeId(order.id, 'ord')));
+        batch.delete(
+          doc(db, COLLECTIONS.orderStatus, sanitizeId(order.reference.toUpperCase(), 'AT'))
+        );
+      }
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, COLLECTIONS.dayShifts, cleanShiftId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

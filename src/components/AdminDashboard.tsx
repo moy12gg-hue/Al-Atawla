@@ -3,10 +3,13 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  CalendarDays,
+  CalendarPlus,
   Database,
   Download,
   Eye,
   EyeOff,
+  History,
   ImagePlus,
   LayoutDashboard,
   LogOut,
@@ -22,6 +25,7 @@ import {
 import type { User } from 'firebase/auth';
 import type {
   Category,
+  DayShift,
   ItemBadge,
   ItemVariant,
   Language,
@@ -32,8 +36,8 @@ import type {
 } from '../types';
 import { formatCurrency, strings } from '../lib/i18n';
 import { IMG_GRILLS } from '../data/seedMenu';
-import { compressImageFile } from '../lib/firebaseDb';
-import { isQuotaExceededError } from '../lib/firebase';
+import { compressImageFile, type CreateDayShiftInput } from '../lib/firebaseDb';
+import { isQuotaExceededError, LIMITS } from '../lib/firebase';
 import { BrandLogo } from './BrandLogo';
 
 interface AdminDashboardProps {
@@ -45,6 +49,7 @@ interface AdminDashboardProps {
   categories: Category[];
   items: MenuItem[];
   orders: OrderRecord[];
+  dayShifts: DayShift[];
   settings: RestaurantSettings;
   onGoogleLogin: () => Promise<void>;
   onEmailPasswordLogin: (email: string, password: string) => Promise<void>;
@@ -60,6 +65,9 @@ interface AdminDashboardProps {
   onToggleItemAvailable: (item: MenuItem, available: boolean) => Promise<void>;
   onSwapItemOrder: (a: MenuItem, b: MenuItem) => Promise<void>;
   onUpdateOrderStatus: (orderId: string, reference: string, status: OrderStatus) => Promise<void>;
+  onDeleteOrder: (orderId: string, reference: string) => Promise<void>;
+  onStartNewDay: (input: CreateDayShiftInput) => Promise<void>;
+  onDeleteDayShift: (shiftId: string, ordersInShift: OrderRecord[]) => Promise<void>;
   onSaveSettings: (settings: RestaurantSettings) => Promise<void>;
   onResetDefaults: () => Promise<void>;
 }
@@ -100,6 +108,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   categories,
   items,
   orders,
+  dayShifts,
   settings,
   onGoogleLogin,
   onEmailPasswordLogin,
@@ -115,6 +124,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onToggleItemAvailable,
   onSwapItemOrder,
   onUpdateOrderStatus,
+  onDeleteOrder,
+  onStartNewDay,
+  onDeleteDayShift,
   onSaveSettings,
   onResetDefaults,
 }) => {
@@ -129,6 +141,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
+  const [ordersView, setOrdersView] = useState<'current' | 'saved' | 'all'>('current');
+  const [selectedShiftId, setSelectedShiftId] = useState<string | null>(null);
+  const [newDayModalOpen, setNewDayModalOpen] = useState(false);
+  const [newDayLabel, setNewDayLabel] = useState('');
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [confirmDeleteShiftId, setConfirmDeleteShiftId] = useState<string | null>(null);
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
+  const [deletingShiftId, setDeletingShiftId] = useState<string | null>(null);
+  const [archivingDay, setArchivingDay] = useState(false);
   const [itemSearch, setItemSearch] = useState('');
   const [itemCatFilter, setItemCatFilter] = useState<string>('all');
   const [toast, setToast] = useState('');
@@ -221,22 +242,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const latestClosedMs = useMemo(() => {
+    let maxMs = 0;
+    for (const shift of dayShifts) {
+      const ms = new Date(shift.closedAt).getTime();
+      if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
+    }
+    return maxMs;
+  }, [dayShifts]);
+
+  const currentDayOrders = useMemo(() => {
+    if (latestClosedMs === 0) return orders;
+    return orders.filter((o) => new Date(o.createdAt).getTime() > latestClosedMs);
+  }, [orders, latestClosedMs]);
+
+  const currentDayStats = useMemo(() => {
+    let completedCount = 0;
+    let cancelledCount = 0;
+    let revenue = 0;
+    let earliestOrderMs = Date.now();
+    for (const o of currentDayOrders) {
+      const ms = new Date(o.createdAt).getTime();
+      if (Number.isFinite(ms) && ms < earliestOrderMs) earliestOrderMs = ms;
+      if (o.status === 'completed') completedCount += 1;
+      if (o.status === 'cancelled') cancelledCount += 1;
+      else revenue += o.total;
+    }
+    return {
+      count: currentDayOrders.length,
+      completedCount,
+      cancelledCount,
+      revenue,
+      earliestOrderMs,
+    };
+  }, [currentDayOrders]);
+
   const stats = useMemo(() => {
     const now = new Date();
     const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const startOfWeek = startOfDay - 6 * 24 * 60 * 60 * 1000;
 
-    let today = 0;
     let week = 0;
-    let revenue = 0;
     const itemTotals = new Map<string, { nameAr: string; nameEn: string; qty: number }>();
 
     for (const order of orders) {
       const ts = new Date(order.createdAt).getTime();
-      if (order.status !== 'cancelled') {
-        revenue += order.total;
-        if (ts >= startOfDay) today += 1;
-        if (ts >= startOfWeek) week += 1;
+      if (order.status !== 'cancelled' && ts >= startOfWeek) {
+        week += 1;
       }
       for (const line of order.items) {
         const prev = itemTotals.get(line.itemId) ?? {
@@ -253,8 +305,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       .sort((a, b) => b.qty - a.qty)
       .slice(0, 6);
 
-    return { today, week, revenue, topItems };
-  }, [orders]);
+    return {
+      today: currentDayStats.count,
+      week,
+      revenue: currentDayStats.revenue,
+      topItems,
+    };
+  }, [orders, currentDayStats]);
 
   if (!authReady) {
     return (
@@ -385,8 +442,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   }
 
+  const getOrdersForShift = (shift: DayShift): OrderRecord[] => {
+    const startMs = new Date(shift.startedAt).getTime();
+    const endMs = new Date(shift.closedAt).getTime();
+    return orders.filter((o) => {
+      const ms = new Date(o.createdAt).getTime();
+      return ms >= startMs && ms <= endMs;
+    });
+  };
+
+  const selectedShift = selectedShiftId
+    ? dayShifts.find((s) => s.id === selectedShiftId) ?? null
+    : null;
+
+  const baseOrdersForView =
+    ordersView === 'current'
+      ? currentDayOrders
+      : ordersView === 'saved' && selectedShift
+      ? getOrdersForShift(selectedShift)
+      : orders;
+
   const filteredOrders =
-    statusFilter === 'all' ? orders : orders.filter((o) => o.status === statusFilter);
+    statusFilter === 'all'
+      ? baseOrdersForView
+      : baseOrdersForView.filter((o) => o.status === statusFilter);
 
   const filteredItems = items.filter((item) => {
     const matchCat = itemCatFilter === 'all' || item.categoryId === itemCatFilter;
@@ -480,7 +559,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleExportJson = () => {
-    const payload = JSON.stringify({ settings, categories, items, orders }, null, 2);
+    const payload = JSON.stringify({ settings, categories, items, orders, dayShifts }, null, 2);
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -488,6 +567,71 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     a.download = `al-atawla-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const openStartNewDayModal = () => {
+    const formatted = new Date().toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    setNewDayLabel(formatted);
+    setNewDayModalOpen(true);
+  };
+
+  const handleConfirmStartNewDay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (archivingDay) return;
+    setArchivingDay(true);
+    try {
+      const startedAtMs =
+        latestClosedMs > 0 ? latestClosedMs + 1 : currentDayStats.earliestOrderMs;
+      await onStartNewDay({
+        label: newDayLabel.trim() || new Date().toISOString().slice(0, 10),
+        startedAtMs,
+        orderCount: currentDayStats.count,
+        completedCount: currentDayStats.completedCount,
+        cancelledCount: currentDayStats.cancelledCount,
+        revenue: currentDayStats.revenue,
+      });
+      setNewDayModalOpen(false);
+      setOrdersView('current');
+      setSelectedShiftId(null);
+      showToast(t.dayArchivedSuccess);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setArchivingDay(false);
+    }
+  };
+
+  const handleDeleteOrderClick = async (order: OrderRecord) => {
+    setDeletingOrderId(order.id);
+    try {
+      await onDeleteOrder(order.id, order.reference);
+      setConfirmDeleteOrderId(null);
+      showToast(t.orderDeleted);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setDeletingOrderId(null);
+    }
+  };
+
+  const handleDeleteShiftClick = async (shift: DayShift) => {
+    setDeletingShiftId(shift.id);
+    try {
+      const shiftOrders = getOrdersForShift(shift);
+      await onDeleteDayShift(shift.id, shiftOrders);
+      setConfirmDeleteShiftId(null);
+      if (selectedShiftId === shift.id) setSelectedShiftId(null);
+      showToast(t.dayDeletedSuccess);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setDeletingShiftId(null);
+    }
   };
 
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
@@ -643,109 +787,406 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {tab === 'orders' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap gap-1.5">
-              {(['all', 'new', 'confirmed', 'completed', 'cancelled'] as const).map((st) => (
+            {/* Day switcher & manual rollover header */}
+            <div className="rounded-2xl border gold-border bg-[#121212] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrdersView('current');
+                      setSelectedShiftId(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer min-h-[40px] ${
+                      ordersView === 'current'
+                        ? 'gold-gradient-bg text-[#0A0A0A] font-bold'
+                        : 'border border-white/10 bg-[#181715] text-[#F5F2EA]/80 hover:text-[#F2D675]'
+                    }`}
+                  >
+                    <CalendarDays className="h-3.5 w-3.5" />
+                    <span>{t.currentDay}</span>
+                    <span className="tabular-nums opacity-80">({currentDayStats.count})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrdersView('saved');
+                      setSelectedShiftId(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer min-h-[40px] ${
+                      ordersView === 'saved'
+                        ? 'gold-gradient-bg text-[#0A0A0A] font-bold'
+                        : 'border border-white/10 bg-[#181715] text-[#F5F2EA]/80 hover:text-[#F2D675]'
+                    }`}
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    <span>{t.savedDays}</span>
+                    <span className="tabular-nums opacity-80">({dayShifts.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrdersView('all');
+                      setSelectedShiftId(null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer min-h-[40px] ${
+                      ordersView === 'all'
+                        ? 'gold-gradient-bg text-[#0A0A0A] font-bold'
+                        : 'border border-white/10 bg-[#181715] text-[#F5F2EA]/80 hover:text-[#F2D675]'
+                    }`}
+                  >
+                    <span>{t.allOrdersView}</span>
+                    <span className="tabular-nums opacity-80">({orders.length})</span>
+                  </button>
+                </div>
+
                 <button
-                  key={st}
                   type="button"
-                  onClick={() => setStatusFilter(st)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer min-h-[38px] ${
-                    statusFilter === st
-                      ? 'gold-gradient-bg text-[#0A0A0A] font-bold'
-                      : 'border border-white/10 bg-[#141311] text-[#F5F2EA]/75 hover:text-[#F2D675]'
-                  }`}
+                  onClick={openStartNewDayModal}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border gold-border-strong bg-[#D4AF37]/15 px-4 py-2 text-xs sm:text-sm font-bold text-[#F2D675] hover:bg-[#D4AF37]/25 cursor-pointer min-h-[42px] shrink-0"
                 >
-                  {st === 'all' ? t.allStatuses : statusLabel(st)}
+                  <CalendarPlus className="h-4 w-4" />
+                  <span>{t.startNewDay}</span>
                 </button>
-              ))}
+              </div>
+
+              {ordersView === 'current' && (
+                <div className="flex flex-wrap items-center gap-4 border-t border-white/[0.06] pt-3 text-xs">
+                  <span className="text-[#F5F2EA]/65">
+                    {t.ordersToday}:{' '}
+                    <strong className="text-[#F2D675] tabular-nums">{currentDayStats.count}</strong>
+                  </span>
+                  <span className="text-[#F5F2EA]/65">
+                    {t.totalRevenue}:{' '}
+                    <strong className="text-[#F2D675] tabular-nums">
+                      {formatCurrency(currentDayStats.revenue, lang, settings)}
+                    </strong>
+                  </span>
+                  <span className="text-emerald-300/90">
+                    {t.completedShort}: <strong className="tabular-nums">{currentDayStats.completedCount}</strong>
+                  </span>
+                  <span className="text-red-300/90">
+                    {t.cancelledShort}: <strong className="tabular-nums">{currentDayStats.cancelledCount}</strong>
+                  </span>
+                </div>
+              )}
+
+              {newDayModalOpen && (
+                <form
+                  onSubmit={(e) => void handleConfirmStartNewDay(e)}
+                  className="rounded-xl border border-[#D4AF37]/40 bg-[#181715] p-4 space-y-3"
+                >
+                  <p className="text-xs sm:text-sm font-bold text-[#F2D675]">{t.closeAndSaveDay}</p>
+                  <p className="text-xs text-[#F5F2EA]/70 leading-relaxed">{t.confirmStartNewDayDesc}</p>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-[#F5F2EA]/80">
+                    <span className="tabular-nums">
+                      {currentDayStats.count} {t.ordersLabel}
+                    </span>
+                    <span className="text-white/25">|</span>
+                    <span className="font-bold text-[#F2D675] tabular-nums">
+                      {formatCurrency(currentDayStats.revenue, lang, settings)}
+                    </span>
+                  </div>
+                  <label className="block space-y-1 text-xs text-[#F5F2EA]/80">
+                    <span>{t.dayLabelField}</span>
+                    <input
+                      type="text"
+                      value={newDayLabel}
+                      onChange={(e) => setNewDayLabel(e.target.value)}
+                      maxLength={LIMITS.shiftLabelMax}
+                      required
+                      className="w-full rounded-xl border border-white/15 bg-[#121212] px-3 py-2.5 text-sm text-[#F5F2EA] focus:border-[#D4AF37]/60 focus:outline-none"
+                    />
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={archivingDay}
+                      className="rounded-xl gold-gradient-bg px-4 py-2 text-xs sm:text-sm font-bold text-[#0A0A0A] disabled:opacity-60 cursor-pointer"
+                    >
+                      {archivingDay ? '...' : t.closeAndSaveDay}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewDayModalOpen(false)}
+                      className="rounded-xl border border-white/15 px-4 py-2 text-xs sm:text-sm text-[#F5F2EA]/80 hover:bg-white/5 cursor-pointer"
+                    >
+                      {t.cancel}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
 
-            {filteredOrders.length === 0 ? (
-              <div className="rounded-2xl border border-white/10 bg-[#121212] p-8 text-center text-sm text-[#F5F2EA]/60">
-                {t.noOrdersYet}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {filteredOrders.map((order) => (
-                  <div
-                    key={order.id}
-                    className="rounded-2xl border border-white/10 bg-[#121212] p-5 space-y-3"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-2.5">
-                          <span className="font-mono text-sm font-bold text-[#F2D675]">
-                            #{order.reference}
-                          </span>
-                          <span
-                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                              STATUS_STYLES[order.status]
-                            }`}
-                          >
-                            {statusLabel(order.status)}
+            {/* Saved days list view */}
+            {ordersView === 'saved' && !selectedShift && (
+              dayShifts.length === 0 ? (
+                <div className="rounded-2xl border border-white/10 bg-[#121212] p-8 text-center text-sm text-[#F5F2EA]/60 leading-relaxed">
+                  {t.noSavedDaysYet}
+                </div>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {dayShifts.map((shift) => {
+                    const liveOrders = getOrdersForShift(shift);
+                    const liveRev = liveOrders
+                      .filter((o) => o.status !== 'cancelled')
+                      .reduce((sum, o) => sum + o.total, 0);
+                    const confirming = confirmDeleteShiftId === shift.id;
+                    return (
+                      <div
+                        key={shift.id}
+                        className="rounded-2xl border border-white/10 bg-[#121212] p-4 sm:p-5 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="text-sm sm:text-base font-bold text-[#F2D675] truncate">
+                              {shift.label}
+                            </h3>
+                            <p className="text-[11px] text-[#F5F2EA]/50">
+                              {t.closedAtLabel}:{' '}
+                              {new Date(shift.closedAt).toLocaleString(
+                                lang === 'ar' ? 'ar-EG' : 'en-GB'
+                              )}
+                            </p>
+                          </div>
+                          <span className="text-sm sm:text-base font-bold text-[#F5F2EA] tabular-nums shrink-0">
+                            {formatCurrency(liveRev || shift.revenue, lang, settings)}
                           </span>
                         </div>
-                        <p className="mt-1 text-sm font-semibold">{order.customerName}</p>
-                        <p className="text-xs text-[#F5F2EA]/65" dir="ltr">
-                          {order.customerPhone}
-                        </p>
-                        {order.address && (
-                          <p className="mt-1 text-xs text-[#F5F2EA]/70">{order.address}</p>
+
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-[#F5F2EA]/75">
+                          <span className="tabular-nums">
+                            {liveOrders.length} {t.ordersLabel}
+                          </span>
+                          <span className="text-emerald-300/90 tabular-nums">
+                            {t.completedShort}: {liveOrders.filter((o) => o.status === 'completed').length}
+                          </span>
+                          <span className="text-red-300/90 tabular-nums">
+                            {t.cancelledShort}: {liveOrders.filter((o) => o.status === 'cancelled').length}
+                          </span>
+                        </div>
+
+                        {confirming ? (
+                          <div className="rounded-xl border border-red-400/35 bg-red-500/10 p-3 space-y-2">
+                            <p className="text-xs text-red-200 leading-relaxed">
+                              {t.confirmDeleteDay} ({liveOrders.length} {t.ordersLabel})
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={deletingShiftId === shift.id}
+                                onClick={() => void handleDeleteShiftClick(shift)}
+                                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-60 cursor-pointer"
+                              >
+                                {deletingShiftId === shift.id ? '...' : t.confirmDelete}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteShiftId(null)}
+                                className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-[#F5F2EA]/80 cursor-pointer"
+                              >
+                                {t.cancel}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedShiftId(shift.id)}
+                              className="flex-1 rounded-xl border gold-border bg-[#D4AF37]/10 px-3 py-2 text-xs font-bold text-[#F2D675] hover:bg-[#D4AF37]/20 cursor-pointer"
+                            >
+                              {t.viewDayOrders}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteShiftId(shift.id)}
+                              aria-label={t.deleteDayWithOrders}
+                              title={t.deleteDayWithOrders}
+                              className="flex h-9 w-9 items-center justify-center rounded-xl border border-red-400/30 text-red-300 hover:bg-red-500/15 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
                         )}
                       </div>
+                    );
+                  })}
+                </div>
+              )
+            )}
 
-                      <div className="text-end space-y-2">
-                        <p className="text-base font-bold text-[#F2D675] tabular-nums">
-                          {formatCurrency(order.total, lang, settings)}
-                        </p>
-                        <p className="text-[11px] text-[#F5F2EA]/50">
-                          {new Date(order.createdAt).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-GB')}
-                        </p>
-                        <select
-                          aria-label={statusLabel(order.status)}
-                          value={order.status}
-                          onChange={async (e) => {
-                            const nextStatus = e.target.value as OrderStatus;
-                            try {
-                              await onUpdateOrderStatus(order.id, order.reference, nextStatus);
-                              showToast(t.savedSuccess);
-                            } catch (err) {
-                              showError(err);
-                            }
-                          }}
-                          className="rounded-lg border border-white/15 bg-[#181715] px-2.5 py-1.5 text-xs text-[#F5F2EA]"
-                        >
-                          <option value="new">{t.statusNew}</option>
-                          <option value="confirmed">{t.statusConfirmed}</option>
-                          <option value="completed">{t.statusCompleted}</option>
-                          <option value="cancelled">{t.statusCancelled}</option>
-                        </select>
-                      </div>
+            {/* Orders list (current day, selected saved day, or all orders) */}
+            {(ordersView !== 'saved' || selectedShift) && (
+              <>
+                {selectedShift && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border gold-border bg-[#16140E] px-4 py-3">
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-bold text-[#F2D675]">{selectedShift.label}</p>
+                      <p className="text-[11px] text-[#F5F2EA]/60">
+                        {t.closedAtLabel}:{' '}
+                        {new Date(selectedShift.closedAt).toLocaleString(
+                          lang === 'ar' ? 'ar-EG' : 'en-GB'
+                        )}
+                      </p>
                     </div>
-
-                    <div className="border-t border-white/[0.06] pt-3 space-y-1 text-xs text-[#F5F2EA]/80">
-                      {order.items.map((line) => (
-                        <div key={line.cartKey} className="flex justify-between gap-2">
-                          <span>
-                            {lang === 'ar' ? line.nameAr : line.nameEn}
-                            {line.variantLabelAr
-                              ? ` (${lang === 'ar' ? line.variantLabelAr : line.variantLabelEn})`
-                              : ''}{' '}
-                            × {line.quantity}
-                            {line.notes ? ` — ${line.notes}` : ''}
-                          </span>
-                          <span className="tabular-nums shrink-0">
-                            {formatCurrency(line.unitPrice * line.quantity, lang, settings)}
-                          </span>
-                        </div>
-                      ))}
-                      {order.notes && (
-                        <p className="pt-1.5 text-[#F2D675]/80">{order.notes}</p>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedShiftId(null)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 text-xs text-[#F5F2EA]/85 hover:text-[#F2D675] cursor-pointer"
+                    >
+                      <ArrowLeft className={`h-3.5 w-3.5 ${lang === 'ar' ? 'rotate-180' : ''}`} />
+                      <span>{t.savedDays}</span>
+                    </button>
                   </div>
-                ))}
-              </div>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(['all', 'new', 'confirmed', 'completed', 'cancelled'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStatusFilter(st)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer min-h-[38px] ${
+                        statusFilter === st
+                          ? 'gold-gradient-bg text-[#0A0A0A] font-bold'
+                          : 'border border-white/10 bg-[#141311] text-[#F5F2EA]/75 hover:text-[#F2D675]'
+                      }`}
+                    >
+                      {st === 'all' ? t.allStatuses : statusLabel(st)}
+                    </button>
+                  ))}
+                </div>
+
+                {filteredOrders.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-[#121212] p-8 text-center text-sm text-[#F5F2EA]/60">
+                    {t.noOrdersYet}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredOrders.map((order) => {
+                      const confirmingDelete = confirmDeleteOrderId === order.id;
+                      return (
+                        <div
+                          key={order.id}
+                          className="rounded-2xl border border-white/10 bg-[#121212] p-5 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-2.5">
+                                <span className="font-mono text-sm font-bold text-[#F2D675]">
+                                  #{order.reference}
+                                </span>
+                                <span
+                                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                                    STATUS_STYLES[order.status]
+                                  }`}
+                                >
+                                  {statusLabel(order.status)}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-sm font-semibold">{order.customerName}</p>
+                              <p className="text-xs text-[#F5F2EA]/65" dir="ltr">
+                                {order.customerPhone}
+                              </p>
+                              {order.address && (
+                                <p className="mt-1 text-xs text-[#F5F2EA]/70">{order.address}</p>
+                              )}
+                            </div>
+
+                            <div className="text-end space-y-2">
+                              <p className="text-base font-bold text-[#F2D675] tabular-nums">
+                                {formatCurrency(order.total, lang, settings)}
+                              </p>
+                              <p className="text-[11px] text-[#F5F2EA]/50">
+                                {new Date(order.createdAt).toLocaleString(
+                                  lang === 'ar' ? 'ar-EG' : 'en-GB'
+                                )}
+                              </p>
+                              <div className="flex items-center justify-end gap-2">
+                                <select
+                                  aria-label={statusLabel(order.status)}
+                                  value={order.status}
+                                  onChange={async (e) => {
+                                    const nextStatus = e.target.value as OrderStatus;
+                                    try {
+                                      await onUpdateOrderStatus(order.id, order.reference, nextStatus);
+                                      showToast(t.savedSuccess);
+                                    } catch (err) {
+                                      showError(err);
+                                    }
+                                  }}
+                                  className="rounded-lg border border-white/15 bg-[#181715] px-2.5 py-1.5 text-xs text-[#F5F2EA]"
+                                >
+                                  <option value="new">{t.statusNew}</option>
+                                  <option value="confirmed">{t.statusConfirmed}</option>
+                                  <option value="completed">{t.statusCompleted}</option>
+                                  <option value="cancelled">{t.statusCancelled}</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteOrderId(order.id)}
+                                  aria-label={t.delete}
+                                  title={t.delete}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-400/30 text-red-300 hover:bg-red-500/15 cursor-pointer shrink-0"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          {confirmingDelete && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-400/35 bg-red-500/10 px-3.5 py-2.5">
+                              <span className="text-xs font-medium text-red-200">
+                                {t.confirmDeleteOrder}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={deletingOrderId === order.id}
+                                  onClick={() => void handleDeleteOrderClick(order)}
+                                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-60 cursor-pointer"
+                                >
+                                  {deletingOrderId === order.id ? '...' : t.confirmDelete}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteOrderId(null)}
+                                  className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-[#F5F2EA]/80 cursor-pointer"
+                                >
+                                  {t.cancel}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="border-t border-white/[0.06] pt-3 space-y-1 text-xs text-[#F5F2EA]/80">
+                            {order.items.map((line) => (
+                              <div key={line.cartKey} className="flex justify-between gap-2">
+                                <span>
+                                  {lang === 'ar' ? line.nameAr : line.nameEn}
+                                  {line.variantLabelAr
+                                    ? ` (${lang === 'ar' ? line.variantLabelAr : line.variantLabelEn})`
+                                    : ''}{' '}
+                                  × {line.quantity}
+                                  {line.notes ? ` — ${line.notes}` : ''}
+                                </span>
+                                <span className="tabular-nums shrink-0">
+                                  {formatCurrency(line.unitPrice * line.quantity, lang, settings)}
+                                </span>
+                              </div>
+                            ))}
+                            {order.notes && (
+                              <p className="pt-1.5 text-[#F2D675]/80">{order.notes}</p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

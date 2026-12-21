@@ -10,6 +10,7 @@ import {
 import type {
   CartItem,
   Category,
+  DayShift,
   ItemVariant,
   Language,
   MenuItem,
@@ -27,10 +28,13 @@ import {
 import { auth, googleProvider, testConnection } from './lib/firebase';
 import {
   checkUserIsAdmin,
+  createDayShiftInDb,
   createOrderInDb,
   createReviewInDb,
   deleteCategoryInDb,
+  deleteDayShiftWithOrdersInDb,
   deleteMenuItemInDb,
+  deleteOrderInDb,
   deleteReviewInDb,
   fetchCatalog,
   fetchReviews,
@@ -40,6 +44,7 @@ import {
   saveUserFavoritesToDb,
   seedDefaultMenuToFirestore,
   subscribeAdminOrders,
+  subscribeDayShifts,
   swapMenuItemOrderInDb,
   toggleMenuItemAvailabilityInDb,
   updateOrderStatusInDb,
@@ -70,6 +75,7 @@ export default function App() {
   const [items, setItems] = useState<MenuItem[]>(() => storage.getItems());
   const [settings, setSettings] = useState<RestaurantSettings>(() => storage.getSettings());
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [dayShifts, setDayShifts] = useState<DayShift[]>([]);
   const [cart, setCart] = useState<CartItem[]>(() => storage.getCart());
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => storage.getFavorites());
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
@@ -232,17 +238,26 @@ export default function App() {
     };
   }, []);
 
-  // Live orders subscription strictly for authenticated admins inside AdminDashboard
+  // Live orders & saved daily shifts subscriptions strictly for authenticated admins
   const adminUid = currentUser?.uid;
   useEffect(() => {
     if (view !== 'admin' || !authReady || !isAdmin || !adminUid) return;
-    const unsub = subscribeAdminOrders(
+    const unsubOrders = subscribeAdminOrders(
       (liveOrders) => setOrders(liveOrders),
       () => {
         // Structured error logged in subscribeAdminOrders
       }
     );
-    return unsub;
+    const unsubShifts = subscribeDayShifts(
+      (liveShifts) => setDayShifts(liveShifts),
+      () => {
+        // Structured error logged in subscribeDayShifts
+      }
+    );
+    return () => {
+      unsubOrders();
+      unsubShifts();
+    };
   }, [view, authReady, isAdmin, adminUid]);
 
   // Persist cart automatically (local draft)
@@ -607,6 +622,7 @@ export default function App() {
         categories={sortedCategories}
         items={items}
         orders={orders}
+        dayShifts={dayShifts}
         settings={settings}
         onGoogleLogin={async () => {
           await signInWithPopup(auth, googleProvider);
@@ -617,6 +633,7 @@ export default function App() {
         onLogout={async () => {
           await signOut(auth);
           setOrders([]);
+          setDayShifts([]);
         }}
         onExit={handleExitAdmin}
         onToggleLang={toggleLang}
@@ -707,6 +724,15 @@ export default function App() {
           status: OrderStatus
         ) => {
           await updateOrderStatusInDb(orderId, reference, status);
+        }}
+        onDeleteOrder={async (orderId: string, reference: string) => {
+          await deleteOrderInDb(orderId, reference);
+        }}
+        onStartNewDay={async (input) => {
+          await createDayShiftInDb(input);
+        }}
+        onDeleteDayShift={async (shiftId: string, ordersInShift: OrderRecord[]) => {
+          await deleteDayShiftWithOrdersInDb(shiftId, ordersInShift);
         }}
         onSaveSettings={async (nextSettings) => {
           await saveSettingsToDb(nextSettings);

@@ -287,6 +287,43 @@ service cloud.firestore {
         );
     }
 
+    function isValidDayShiftCommon(data, shiftId) {
+      return data.keys().hasAll([
+          'id', 'label', 'startedAt', 'closedAt',
+          'orderCount', 'completedCount', 'cancelledCount', 'revenue', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'label', 'startedAt', 'closedAt',
+          'orderCount', 'completedCount', 'cancelledCount', 'revenue', 'updatedAt'
+        ])
+        && data.id == shiftId
+        && isValidId(data.id)
+        && isBoundedString(data.label, 1, 80)
+        && data.startedAt is timestamp
+        && data.closedAt is timestamp
+        && data.orderCount is int && data.orderCount >= 0 && data.orderCount <= 100000
+        && data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 100000
+        && data.cancelledCount is int && data.cancelledCount >= 0 && data.cancelledCount <= 100000
+        && data.revenue is number && data.revenue >= 0 && data.revenue <= 100000000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDayShiftCreate(data, shiftId) {
+      return isValidDayShiftCommon(data, shiftId)
+        && data.closedAt == request.time
+        && data.startedAt <= request.time;
+    }
+
+    function isValidDayShiftUpdate(data, shiftId) {
+      return isValidDayShiftCommon(data, shiftId)
+        && data.startedAt == existing().startedAt
+        && data.closedAt == existing().closedAt
+        && data.orderCount == existing().orderCount
+        && data.completedCount == existing().completedCount
+        && data.cancelledCount == existing().cancelledCount
+        && data.revenue == existing().revenue;
+    }
+
     // ---------------------------------------------------------
     // Public Connectivity Check (read-only single doc, no PII)
     // ---------------------------------------------------------
@@ -401,6 +438,18 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/menuItems/$(incoming().itemId));
       allow update: if false;
       allow delete: if isAdmin() && isValidId(reviewId);
+    }
+
+    // ---------------------------------------------------------
+    // Saved Business Days / Shifts (Admin Only)
+    // ---------------------------------------------------------
+    match /dayShifts/{shiftId} {
+      allow get: if isValidId(shiftId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(shiftId) && isValidDayShiftCreate(incoming(), shiftId);
+      allow update: if isAdmin() && isValidId(shiftId) && isValidDayShiftUpdate(incoming(), shiftId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(shiftId);
     }
 
     // ---------------------------------------------------------

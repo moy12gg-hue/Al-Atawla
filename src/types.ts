@@ -79,6 +79,17 @@ export interface OrderStatusTracker {
   updatedAt: string;
 }
 
+export interface DayShift {
+  id: string;
+  label: string;
+  startedAt: string;
+  closedAt: string;
+  orderCount: number;
+  completedCount: number;
+  cancelledCount: number;
+  revenue: number;
+}
+
 export interface RestaurantSettings {
   nameAr: string;
   nameEn: string;

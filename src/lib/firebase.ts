@@ -43,6 +43,7 @@ export const LIMITS = {
   reviewAuthorMin: 2,
   reviewAuthorMax: 60,
   reviewCommentMax: 500,
+  shiftLabelMax: 80,
 } as const;
 
 export function clampStr(val: string | undefined, maxLen: number): string {
