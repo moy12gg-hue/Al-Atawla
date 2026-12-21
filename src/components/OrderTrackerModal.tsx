@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Copy,
   MessageCircle,
+  RefreshCw,
   RotateCcw,
   Search,
   Store,
@@ -53,15 +54,44 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const wasOpenRef = React.useRef(false);
+  const retryTimerRef = React.useRef<number | null>(null);
 
   useEffect(() => {
-    if (isOpen && initialReference) {
-      const clean = initialReference.trim().toUpperCase().replace(/^#/, '');
-      setInputRef(clean);
-      setActiveRef(clean);
-    } else if (isOpen && !initialReference && recentRefs[0] && !activeRef) {
-      setInputRef(recentRefs[0]);
-      setActiveRef(recentRefs[0]);
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+
+    if (!isOpen) {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      return;
+    }
+
+    const cleanInitial = initialReference
+      ? initialReference.trim().toUpperCase().replace(/^#/, '')
+      : '';
+    const latestRecent = recentRefs[0]
+      ? recentRefs[0].trim().toUpperCase().replace(/^#/, '')
+      : '';
+    const targetRef = cleanInitial || latestRecent;
+
+    if (justOpened || (cleanInitial && cleanInitial !== activeRef)) {
+      if (targetRef) {
+        setInputRef(targetRef);
+        setActiveRef(targetRef);
+        setTracker(null);
+        setNotFound(false);
+        setRefreshNonce((n) => n + 1);
+      } else {
+        setInputRef('');
+        setActiveRef(null);
+        setTracker(null);
+        setNotFound(false);
+      }
     }
   }, [isOpen, initialReference, recentRefs, activeRef]);
 
@@ -72,39 +102,75 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
       setTracker(null);
       setNotFound(true);
       setLoading(false);
+      setRefreshing(false);
       return;
     }
 
+    let cancelled = false;
+    let didRetry = false;
     setLoading(true);
     setNotFound(false);
 
     const unsub = subscribeOrderStatus(
       clean,
       (data) => {
-        setLoading(false);
+        if (cancelled) return;
         if (!data) {
+          // Give newly created orders one brief retry window before declaring not found
+          const matchingRecent = recentOrders.find(
+            (o) => o.reference.toUpperCase() === clean
+          );
+          const isVeryFresh =
+            matchingRecent &&
+            Date.now() - new Date(matchingRecent.createdAt).getTime() < 20000;
+          if (isVeryFresh && !didRetry) {
+            didRetry = true;
+            if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = window.setTimeout(() => {
+              if (!cancelled) setRefreshNonce((n) => n + 1);
+            }, 1500);
+            return;
+          }
+          setLoading(false);
+          setRefreshing(false);
           setTracker(null);
           setNotFound(true);
           return;
         }
+        setLoading(false);
+        setRefreshing(false);
         setTracker(data);
         setNotFound(false);
       },
       () => {
+        if (cancelled) return;
         setLoading(false);
+        setRefreshing(false);
         setTracker(null);
         setNotFound(true);
       }
     );
 
-    return unsub;
-  }, [isOpen, activeRef]);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [isOpen, activeRef, refreshNonce, recentOrders]);
+
+  const handleManualRefresh = () => {
+    if (!activeRef) return;
+    setRefreshing(true);
+    setRefreshNonce((n) => n + 1);
+  };
 
   const handleLookup = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = inputRef.trim().toUpperCase().replace(/^#/, '');
     if (!clean) return;
+    setTracker(null);
+    setNotFound(false);
     setActiveRef(clean);
+    setRefreshNonce((n) => n + 1);
     onSelectRef(clean);
   };
 
@@ -227,7 +293,10 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                           dir="ltr"
                           onClick={() => {
                             setInputRef(ref);
+                            setTracker(null);
+                            setNotFound(false);
                             setActiveRef(ref);
+                            setRefreshNonce((n) => n + 1);
                           }}
                           className={`rounded-lg border px-2.5 py-1.5 text-xs font-mono cursor-pointer transition-colors ${
                             active
@@ -274,6 +343,16 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                         >
                           {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                           <span>{copied ? t.copiedRef : t.copyRef}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleManualRefresh}
+                          disabled={refreshing}
+                          aria-label={t.refreshStatus}
+                          title={t.refreshStatus}
+                          className="inline-flex items-center justify-center rounded-lg border border-white/10 p-1 text-[#F5F2EA]/75 hover:text-[#F2D675] cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                         </button>
                       </div>
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F5F2EA]/80">

@@ -15,6 +15,7 @@ import {
   ImagePlus,
   LayoutDashboard,
   LogOut,
+  MessageCircle,
   Package,
   Plus,
   Printer,
@@ -52,6 +53,8 @@ import { printDailyReport, printOrderReceipt } from '../lib/printReceipt';
 import { exportOrdersCsv } from '../lib/exportReports';
 import { BrandLogo } from './BrandLogo';
 import { AdminToolsTab } from './AdminToolsTab';
+import { AdminWhatsAppTab } from './AdminWhatsAppTab';
+import { whatsappApi } from '../lib/whatsappApi';
 
 interface AdminDashboardProps {
   lang: Language;
@@ -88,7 +91,7 @@ interface AdminDashboardProps {
   onResetDefaults: () => Promise<void>;
 }
 
-type AdminTab = 'overview' | 'orders' | 'items' | 'categories' | 'tools' | 'settings';
+type AdminTab = 'overview' | 'orders' | 'items' | 'categories' | 'whatsapp' | 'tools' | 'settings';
 
 const ADDON_PRESETS: Array<{ id: string; labelAr: string; labelEn: string; price: number }> = [
   { id: 'addon-tahini', labelAr: 'طحينة', labelEn: 'Tahini', price: 15 },
@@ -185,6 +188,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [soundEnabled, setSoundEnabled] = useState(() => storage.getOrderSoundEnabled());
   const [newOrderAlertRef, setNewOrderAlertRef] = useState<string | null>(null);
   const [togglingStoreOpen, setTogglingStoreOpen] = useState(false);
+  const [sendingWaOrderId, setSendingWaOrderId] = useState<string | null>(null);
   const seenOrderIdsRef = useRef<Set<string> | null>(null);
 
   // Editors
@@ -725,9 +729,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'orders', label: t.tabOrders, icon: <ShoppingBag className="h-4 w-4" /> },
     { id: 'items', label: t.tabItems, icon: <Package className="h-4 w-4" /> },
     { id: 'categories', label: t.tabCategories, icon: <Tags className="h-4 w-4" /> },
+    { id: 'whatsapp', label: t.tabWhatsapp, icon: <MessageCircle className="h-4 w-4" /> },
     { id: 'tools', label: t.tabTools, icon: <Wrench className="h-4 w-4" /> },
     { id: 'settings', label: t.tabSettings, icon: <Settings className="h-4 w-4" /> },
   ];
+
+  const handleSendOrderWaUpdate = async (order: OrderRecord) => {
+    if (!user || sendingWaOrderId) return;
+    setSendingWaOrderId(order.id);
+    const totalTxt = formatCurrency(order.total, lang, settings);
+    const text =
+      order.status === 'confirmed'
+        ? `أهلاً ${order.customerName} ✅\nتم تأكيد طلبك رقم #${order.reference} بإجمالي ${totalTxt} وجاري تجهيزه الآن في مطعم العتاولة.`
+        : order.status === 'completed'
+        ? `شكراً لطلبك من مطعم العتاولة يا ${order.customerName} 💛\nتم إكمال طلبك رقم #${order.reference}. بالهنا والشفا!`
+        : order.status === 'cancelled'
+        ? `أهلاً ${order.customerName}\nنعتذر، تم إلغاء طلبك رقم #${order.reference}. لأي استفسار يسعدنا تواصلك معنا.`
+        : `أهلاً ${order.customerName} 🔥\nاستلمنا طلبك رقم #${order.reference} بإجمالي ${totalTxt} وجاري مراجعته الآن في مطعم العتاولة.`;
+
+    try {
+      const res = await whatsappApi.sendSingle(user, {
+        phone: order.customerPhone,
+        name: order.customerName,
+        text,
+        templateName: 'تحديث حالة طلب',
+        source: 'order_update',
+      });
+      showToast(res.message);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : lang === 'ar'
+          ? 'تأكد من ربط واتساب من تبويب الواتساب أولاً.'
+          : 'Make sure WhatsApp is paired first.';
+      setToast('');
+      setErrorToast(msg);
+      window.setTimeout(() => setErrorToast(''), 3500);
+    } finally {
+      setSendingWaOrderId(null);
+    }
+  };
 
   const statusLabel = (s: OrderStatus) =>
     s === 'new'
@@ -1346,6 +1388,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </select>
                                 <button
                                   type="button"
+                                  disabled={sendingWaOrderId === order.id}
+                                  onClick={() => void handleSendOrderWaUpdate(order)}
+                                  aria-label={lang === 'ar' ? 'إرسال تحديث واتساب' : 'Send WhatsApp update'}
+                                  title={lang === 'ar' ? 'إرسال تحديث واتساب تلقائي' : 'Send automated WhatsApp update'}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer shrink-0"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => printOrderReceipt(order, settings, lang)}
                                   aria-label={t.printReceipt}
                                   title={t.printReceipt}
@@ -1675,6 +1727,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ))}
             </div>
           </div>
+        )}
+
+        {tab === 'whatsapp' && (
+          <AdminWhatsAppTab
+            user={user}
+            lang={lang}
+            settings={settings}
+            orders={orders}
+            currentDayOrders={currentDayOrders}
+            onShowToast={showToast}
+            onShowError={showError}
+          />
         )}
 
         {tab === 'tools' && (

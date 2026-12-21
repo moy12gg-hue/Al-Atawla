@@ -66,7 +66,6 @@ import { ItemDetailModal } from './components/ItemDetailModal';
 import { CartDrawer } from './components/CartDrawer';
 import { CheckoutModal } from './components/CheckoutModal';
 import { FloatingActions } from './components/FloatingActions';
-import { AIChatWidget } from './components/AIChatWidget';
 import { InfoFooter } from './components/InfoFooter';
 import { PrintedMenuModal } from './components/PrintedMenuModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -109,7 +108,6 @@ export default function App() {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [chatOpen, setChatOpen] = useState(false);
   const [printedMenuOpen, setPrintedMenuOpen] = useState(false);
   const [trackerOpen, setTrackerOpen] = useState(false);
   const [trackerRef, setTrackerRef] = useState<string | null>(null);
@@ -560,22 +558,26 @@ export default function App() {
     setCart((prev) => prev.filter((line) => line.cartKey !== cartKey));
   };
 
-  const openTracker = useCallback((ref?: string) => {
-    if (ref) {
-      const clean = ref.trim().toUpperCase().replace(/^#/, '');
-      setTrackerRef(clean);
-      setRecentOrderRefs(storage.addTrackedOrderRef(clean));
-    } else {
-      setTrackerRef((prev) => prev ?? recentOrderRefs[0] ?? null);
-    }
-    setTrackerOpen(true);
-  }, [recentOrderRefs]);
+  const openTracker = useCallback(
+    (ref?: string) => {
+      const targetRef = ref
+        ? ref.trim().toUpperCase().replace(/^#/, '')
+        : (storage.getTrackedOrderRefs()[0] ?? recentOrderRefs[0] ?? null);
+      if (ref && targetRef) {
+        setRecentOrderRefs(storage.addTrackedOrderRef(targetRef));
+      }
+      setTrackerRef(targetRef);
+      setTrackerOpen(true);
+    },
+    [recentOrderRefs]
+  );
 
   const handleOrderComplete = async (order: OrderRecord) => {
     const cleanRef = order.reference.trim().toUpperCase().replace(/^#/, '');
     const savedOrder = { ...order, reference: cleanRef };
     setRecentOrderRefs(storage.addTrackedOrderRef(cleanRef));
     setRecentOrders(storage.addRecentOrder(savedOrder));
+    setTrackerRef(cleanRef);
     try {
       await createOrderInDb(savedOrder, currentUser?.uid);
     } finally {
@@ -974,8 +976,6 @@ export default function App() {
       <FloatingActions
         lang={lang}
         settings={settings}
-        chatOpen={chatOpen}
-        onOpenChat={() => setChatOpen(true)}
       />
 
       <FlyToCartLayer items={flyingItems} onLand={handleFlyLand} />
@@ -1053,15 +1053,6 @@ export default function App() {
         }}
         onReorder={handleReorder}
         onClose={() => setTrackerOpen(false)}
-      />
-
-      <AIChatWidget
-        isOpen={chatOpen}
-        lang={lang}
-        categories={sortedCategories}
-        items={items}
-        settings={settings}
-        onClose={() => setChatOpen(false)}
       />
 
       <PrintedMenuModal

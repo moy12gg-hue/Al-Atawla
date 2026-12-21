@@ -149,11 +149,3 @@ export interface ItemRatingSummary {
   latestComment?: string;
   latestAuthor?: string;
 }
-
-export interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  timestamp: string;
-  isError?: boolean;
-}
