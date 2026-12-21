@@ -1,13 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Heart, Minus, Plus, X } from 'lucide-react';
-import type { ItemVariant, Language, MenuItem, RestaurantSettings } from '../types';
+import { Check, ChevronLeft, ChevronRight, Heart, Minus, Plus, Star, Trash2, X } from 'lucide-react';
+import type { ItemVariant, Language, MenuItem, RestaurantSettings, Review } from '../types';
 import { formatCurrency, strings } from '../lib/i18n';
+import { LIMITS } from '../lib/firebase';
 
 interface ItemDetailModalProps {
   item: MenuItem | null;
   lang: Language;
   settings: RestaurantSettings;
   isFavorite: boolean;
+  isAdmin: boolean;
+  reviews: Review[];
+  focusReviews: boolean;
   canNavigate: boolean;
   currentIndex: number;
   totalCount: number;
@@ -15,7 +19,9 @@ interface ItemDetailModalProps {
   onNext: () => void;
   onToggleFavorite: (itemId: string) => void;
   onClose: () => void;
-  onAddToCart: (item: MenuItem, variant: ItemVariant | undefined, quantity: number, notes: string) => void;
+  onAddToCart: (item: MenuItem, variant: ItemVariant | undefined, quantity: number, notes: string, sourceRect?: DOMRect) => void;
+  onSubmitReview: (input: { itemId: string; authorName: string; rating: number; comment: string }) => Promise<void>;
+  onDeleteReview: (reviewId: string) => Promise<void>;
 }
 
 export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
@@ -23,6 +29,9 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   lang,
   settings,
   isFavorite,
+  isAdmin,
+  reviews,
+  focusReviews,
   canNavigate,
   currentIndex,
   totalCount,
@@ -31,20 +40,45 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   onToggleFavorite,
   onClose,
   onAddToCart,
+  onSubmitReview,
+  onDeleteReview,
 }) => {
   const t = strings[lang];
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [quantity, setQuantity] = useState(1);
   const [notes, setNotes] = useState('');
+  const [reviewFormOpen, setReviewFormOpen] = useState(false);
+  const [reviewerName, setReviewerName] = useState('');
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewError, setReviewError] = useState('');
+  const [reviewSuccess, setReviewSuccess] = useState(false);
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
   const touchStartX = useRef<number | null>(null);
+  const reviewsSectionRef = useRef<HTMLDivElement | null>(null);
+  const heroImgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     if (item) {
       setSelectedVariantId(item.variants?.[0]?.id ?? '');
       setQuantity(1);
       setNotes('');
+      setReviewError('');
+      setReviewSuccess(false);
+      setReviewComment('');
+      setReviewRating(5);
+      setReviewFormOpen(focusReviews && reviews.length === 0);
     }
-  }, [item]);
+  }, [item, focusReviews]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!item || !focusReviews) return;
+    const timer = window.setTimeout(() => {
+      reviewsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [item, focusReviews]);
 
   useEffect(() => {
     if (!item) return;
@@ -71,8 +105,56 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
 
   const handleConfirm = () => {
     if (!item.available) return;
-    onAddToCart(item, selectedVariant, quantity, notes.trim());
+    onAddToCart(item, selectedVariant, quantity, notes.trim(), heroImgRef.current?.getBoundingClientRect());
     onClose();
+  };
+
+  const averageRating =
+    reviews.length > 0
+      ? reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length
+      : 0;
+
+  const handleReviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReviewError('');
+    setReviewSuccess(false);
+
+    const trimmedName = reviewerName.trim();
+    if (trimmedName.length < LIMITS.reviewAuthorMin) {
+      setReviewError(t.errReviewName);
+      return;
+    }
+    if (reviewRating < 1 || reviewRating > 5) {
+      setReviewError(t.errReviewRating);
+      return;
+    }
+
+    setSubmittingReview(true);
+    try {
+      await onSubmitReview({
+        itemId: item.id,
+        authorName: trimmedName,
+        rating: reviewRating,
+        comment: reviewComment.trim(),
+      });
+      setReviewComment('');
+      setReviewRating(5);
+      setReviewSuccess(true);
+      setReviewFormOpen(false);
+    } catch {
+      setReviewError(t.errReviewSubmit);
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
+
+  const handleDeleteReview = async (reviewId: string) => {
+    setDeletingReviewId(reviewId);
+    try {
+      await onDeleteReview(reviewId);
+    } finally {
+      setDeletingReviewId(null);
+    }
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -145,6 +227,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
         <div className="overflow-y-auto flex-1">
           <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#141310]">
             <img
+              ref={heroImgRef}
               src={item.imageUrl}
               alt={lang === 'ar' ? item.nameAr : item.nameEn}
               loading="eager"
@@ -265,6 +348,220 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
                   <Plus className="h-4 w-4" />
                 </button>
               </div>
+            </div>
+
+            <div
+              ref={reviewsSectionRef}
+              id="item-reviews-section"
+              className="border-t border-white/10 pt-5 space-y-4 scroll-mt-4"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-[#F2D675]">
+                    {t.reviewsTitle}
+                  </h3>
+                  {reviews.length > 0 && (
+                    <div className="mt-1 flex items-center gap-2 text-xs text-[#F5F2EA]/70">
+                      <span className="inline-flex items-center gap-1 font-bold text-[#F2D675] tabular-nums">
+                        <Star className="h-3.5 w-3.5 fill-[#D4AF37] text-[#D4AF37]" />
+                        {averageRating.toFixed(1)}
+                      </span>
+                      <span className="tabular-nums">
+                        ({reviews.length}{' '}
+                        {reviews.length === 1 ? t.reviewsCountSingle : t.reviewsCountPlural})
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewFormOpen((open) => !open);
+                    setReviewError('');
+                    setReviewSuccess(false);
+                  }}
+                  className="shrink-0 rounded-xl border border-[#D4AF37]/45 bg-[#D4AF37]/10 px-3 py-2 text-xs font-semibold text-[#F2D675] hover:bg-[#D4AF37]/20 transition-colors cursor-pointer"
+                >
+                  {reviewFormOpen ? t.cancelReview : t.writeReview}
+                </button>
+              </div>
+
+              {reviewSuccess && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-300">
+                  <Check className="h-4 w-4 shrink-0" />
+                  <span>{t.reviewSubmitted}</span>
+                </div>
+              )}
+
+              {reviewFormOpen && (
+                <form
+                  onSubmit={handleReviewSubmit}
+                  className="rounded-2xl border border-[#D4AF37]/25 bg-[#181715] p-3.5 sm:p-4 space-y-3"
+                >
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-semibold text-[#F5F2EA]/85">
+                      {t.yourRating}
+                    </span>
+                    <div className="flex items-center gap-1" role="radiogroup" aria-label={t.yourRating}>
+                      {[1, 2, 3, 4, 5].map((star) => {
+                        const active = star <= reviewRating;
+                        return (
+                          <button
+                            key={star}
+                            type="button"
+                            role="radio"
+                            aria-checked={reviewRating === star}
+                            aria-label={`${star} ${t.starOutOfFive}`}
+                            onClick={() => setReviewRating(star)}
+                            className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-white/5 transition-colors cursor-pointer"
+                          >
+                            <Star
+                              className={`h-6 w-6 transition-colors ${
+                                active
+                                  ? 'fill-[#D4AF37] text-[#D4AF37]'
+                                  : 'text-[#F5F2EA]/30 hover:text-[#D4AF37]/70'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                      <span className="ms-2 text-xs font-bold text-[#F2D675] tabular-nums">
+                        {reviewRating} / 5
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="reviewer-name-input"
+                      className="block text-xs font-semibold text-[#F5F2EA]/85"
+                    >
+                      {t.reviewerName}
+                    </label>
+                    <input
+                      id="reviewer-name-input"
+                      type="text"
+                      value={reviewerName}
+                      onChange={(e) => setReviewerName(e.target.value)}
+                      maxLength={LIMITS.reviewAuthorMax}
+                      placeholder={t.reviewerNamePlaceholder}
+                      className="w-full rounded-xl border border-white/10 bg-[#121212] px-3 py-2.5 text-sm text-[#F5F2EA] placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="review-comment-input"
+                        className="block text-xs font-semibold text-[#F5F2EA]/85"
+                      >
+                        {t.reviewComment}
+                      </label>
+                      {reviewComment.length > 0 && (
+                        <span className="text-[10px] text-[#F5F2EA]/40 tabular-nums">
+                          {reviewComment.length}/{LIMITS.reviewCommentMax}
+                        </span>
+                      )}
+                    </div>
+                    <textarea
+                      id="review-comment-input"
+                      rows={2}
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      maxLength={LIMITS.reviewCommentMax}
+                      placeholder={t.reviewCommentPlaceholder}
+                      className="w-full rounded-xl border border-white/10 bg-[#121212] px-3 py-2.5 text-sm text-[#F5F2EA] placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none resize-none"
+                    />
+                  </div>
+
+                  {reviewError && (
+                    <p className="text-xs font-medium text-red-300" role="alert">
+                      {reviewError}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={submittingReview}
+                    className="w-full rounded-xl gold-gradient-bg px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0A0A0A] hover:brightness-105 disabled:opacity-60 cursor-pointer transition-opacity"
+                  >
+                    {submittingReview ? t.submittingReview : t.submitReview}
+                  </button>
+                </form>
+              )}
+
+              {reviews.length === 0 ? (
+                <p className="rounded-2xl border border-white/[0.06] bg-[#161513] px-4 py-5 text-center text-xs text-[#F5F2EA]/55 leading-relaxed">
+                  {t.noReviewsYet}
+                </p>
+              ) : (
+                <ul className="space-y-2.5">
+                  {reviews.map((rev) => {
+                    const initial = rev.authorName.trim().charAt(0).toUpperCase() || '★';
+                    const dateLabel = new Date(rev.createdAt).toLocaleDateString(
+                      lang === 'ar' ? 'ar-EG' : 'en-GB',
+                      { year: 'numeric', month: 'short', day: 'numeric' }
+                    );
+                    return (
+                      <li
+                        key={rev.id}
+                        className="rounded-2xl border border-white/[0.07] bg-[#161513] p-3 sm:p-3.5 space-y-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#D4AF37]/35 bg-[#D4AF37]/10 text-xs font-bold text-[#F2D675]">
+                              {initial}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-bold text-[#F5F2EA] truncate">
+                                {rev.authorName}
+                              </p>
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="inline-flex items-center gap-0.5"
+                                  aria-label={`${rev.rating} ${t.starOutOfFive}`}
+                                >
+                                  {[1, 2, 3, 4, 5].map((s) => (
+                                    <Star
+                                      key={s}
+                                      className={`h-3 w-3 ${
+                                        s <= rev.rating
+                                          ? 'fill-[#D4AF37] text-[#D4AF37]'
+                                          : 'text-[#F5F2EA]/20'
+                                      }`}
+                                    />
+                                  ))}
+                                </span>
+                                <span className="text-[10px] text-[#F5F2EA]/40 tabular-nums">
+                                  {dateLabel}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              disabled={deletingReviewId === rev.id}
+                              onClick={() => handleDeleteReview(rev.id)}
+                              aria-label={t.deleteReview}
+                              title={t.deleteReview}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-500/25 text-red-300 hover:bg-red-500/15 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        {rev.comment && (
+                          <p className="text-xs sm:text-[13px] leading-relaxed text-[#F5F2EA]/75 break-words">
+                            {rev.comment}
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
           </div>
         </div>

@@ -166,6 +166,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reference", "orderId", "status", "orderType", "itemCount", "total", "createdAt", "updatedAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Public zero-PII customer rating and review linked to a menu item via itemId.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 500 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "itemId", "authorName", "rating", "comment", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -196,6 +212,10 @@
     "/orderStatus/{reference}": {
       "schema": { "$ref": "#/entities/OrderStatusTracker" },
       "description": "Zero-PII public order status document for live customer order tracking by exact reference code (no list access)."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Public zero-PII customer ratings and feedback linked to menu items; immutable after create, deletable by admin."
     }
   }
 }

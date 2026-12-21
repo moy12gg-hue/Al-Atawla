@@ -270,6 +270,23 @@ service cloud.firestore {
         && data.createdAt == existing().createdAt;
     }
 
+    function isValidReviewCreate(data, reviewId) {
+      return data.keys().hasAll(['id', 'itemId', 'authorName', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'itemId', 'authorName', 'rating', 'comment', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.id == reviewId
+        && isValidId(data.id)
+        && isValidId(data.itemId)
+        && isBoundedString(data.authorName, 2, 60)
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && isBoundedString(data.comment, 0, 500)
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && (
+          (isSignedIn() && (!('ownerUid' in data) || data.ownerUid == request.auth.uid)) ||
+          (!isSignedIn() && !('ownerUid' in data))
+        );
+    }
+
     // ---------------------------------------------------------
     // Public Connectivity Check (read-only single doc, no PII)
     // ---------------------------------------------------------
@@ -371,6 +388,19 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().diff(existing()).affectedKeys().hasOnly(['itemIds', 'updatedAt']);
       allow delete: if docId == 'favorites' && isValidId(userId) && isOwner(userId);
+    }
+
+    // ---------------------------------------------------------
+    // Public Customer Reviews & Ratings (Zero-PII, Immutable)
+    // ---------------------------------------------------------
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isValidId(reviewId)
+        && isValidReviewCreate(incoming(), reviewId)
+        && exists(/databases/$(database)/documents/menuItems/$(incoming().itemId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(reviewId);
     }
 
     // ---------------------------------------------------------

@@ -98,6 +98,23 @@ export interface RestaurantSettings {
   currencyEn: string;
 }
 
+export interface Review {
+  id: string;
+  itemId: string;
+  authorName: string;
+  rating: number;
+  comment: string;
+  ownerUid?: string;
+  createdAt: string;
+}
+
+export interface ItemRatingSummary {
+  average: number;
+  count: number;
+  latestComment?: string;
+  latestAuthor?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';

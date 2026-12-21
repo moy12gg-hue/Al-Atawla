@@ -1,5 +1,6 @@
 import React from 'react';
-import { Globe, Info, MapPin, ShoppingBag, Tag } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { Globe, Info, MapPin, ShoppingCart, Tag } from 'lucide-react';
 import type { Language, RestaurantSettings } from '../types';
 import { strings } from '../lib/i18n';
 import { BrandLogo } from './BrandLogo';
@@ -8,6 +9,7 @@ interface HeaderProps {
   settings: RestaurantSettings;
   lang: Language;
   cartCount: number;
+  cartBounceKey: number;
   hasTrackedOrder: boolean;
   onToggleLang: () => void;
   onOpenCart: () => void;
@@ -19,6 +21,7 @@ export const Header: React.FC<HeaderProps> = ({
   settings,
   lang,
   cartCount,
+  cartBounceKey,
   hasTrackedOrder,
   onToggleLang,
   onOpenCart,
@@ -95,19 +98,41 @@ export const Header: React.FC<HeaderProps> = ({
             <span>{lang === 'ar' ? 'EN' : 'ع'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenCart}
-            className="inline-flex items-center gap-2 rounded-xl gold-gradient-bg px-3.5 sm:px-4 h-9 md:h-10 text-xs sm:text-sm font-bold text-[#0A0A0A] hover:brightness-105 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer gold-glow"
-          >
-            <ShoppingBag className="h-4 w-4 shrink-0" />
-            <span className="hidden sm:inline">{t.viewCart}</span>
-            {cartCount > 0 && (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-[#0A0A0A]/90 px-1 text-[11px] font-bold text-[#F2D675] tabular-nums">
-                {cartCount}
-              </span>
+          <div className="relative shrink-0">
+            {cartBounceKey > 0 && (
+              <motion.span
+                key={`hdr-ring-${cartBounceKey}`}
+                initial={{ scale: 0.9, opacity: 0.85 }}
+                animate={{ scale: 1.8, opacity: 0 }}
+                transition={{ duration: 0.5, ease: 'easeOut' }}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full border-2 border-[#F2D675]"
+              />
             )}
-          </button>
+            <motion.button
+              key={`hdr-cart-${cartBounceKey}`}
+              type="button"
+              data-cart-target="header"
+              onClick={onOpenCart}
+              aria-label={t.viewCart}
+              title={t.viewCart}
+              initial={cartBounceKey > 0 ? { scale: 1 } : false}
+              animate={
+                cartBounceKey > 0
+                  ? { scale: [1, 1.3, 0.9, 1.06, 1], rotate: [0, -10, 8, -3, 0] }
+                  : { scale: 1, rotate: 0 }
+              }
+              transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+              className="relative inline-flex h-9 w-9 md:h-10 md:w-10 items-center justify-center rounded-full gold-gradient-bg text-[#0A0A0A] hover:brightness-105 active:scale-95 transition-all shrink-0 cursor-pointer gold-glow"
+            >
+              <ShoppingCart className="h-[18px] w-[18px] stroke-[2.2] shrink-0" />
+              {cartCount > 0 && (
+                <span className="absolute -top-1 -end-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border border-[#F2D675]/60 bg-[#0A0A0A] px-1 text-[10px] font-bold text-[#F2D675] tabular-nums shadow">
+                  {cartCount}
+                </span>
+              )}
+            </motion.button>
+          </div>
         </div>
       </div>
 

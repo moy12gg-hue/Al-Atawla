@@ -24,6 +24,7 @@ import type {
   OrderStatus,
   OrderStatusTracker,
   RestaurantSettings,
+  Review,
 } from '../types';
 import {
   clampStr,
@@ -40,6 +41,7 @@ const COLLECTIONS = {
   menuItems: 'menuItems',
   orders: 'orders',
   orderStatus: 'orderStatus',
+  reviews: 'reviews',
   admins: 'admins',
   users: 'users',
 } as const;
@@ -517,6 +519,89 @@ export async function saveUserFavoritesToDb(userId: string, itemIds: string[]): 
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchReviews(): Promise<Review[]> {
+  try {
+    const q = query(
+      collection(db, COLLECTIONS.reviews),
+      orderBy('createdAt', 'desc'),
+      limit(250)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        itemId: String(data.itemId ?? ''),
+        authorName: String(data.authorName ?? ''),
+        rating: Math.max(1, Math.min(5, Math.round(Number(data.rating) || 5))),
+        comment: String(data.comment ?? ''),
+        ownerUid: data.ownerUid ? String(data.ownerUid) : undefined,
+        createdAt: toIsoString(data.createdAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, COLLECTIONS.reviews);
+  }
+}
+
+export interface CreateReviewInput {
+  itemId: string;
+  authorName: string;
+  rating: number;
+  comment: string;
+}
+
+export async function createReviewInDb(
+  input: CreateReviewInput,
+  ownerUid?: string
+): Promise<Review> {
+  const randomPart = Math.random().toString(36).slice(2, 8);
+  const id = sanitizeId(`rev-${Date.now()}-${randomPart}`, 'rev');
+  const itemId = sanitizeId(input.itemId, 'item');
+  const authorName = clampStr(input.authorName, LIMITS.reviewAuthorMax);
+  const comment = clampStr(input.comment, LIMITS.reviewCommentMax);
+  const rating = Math.max(1, Math.min(5, Math.round(Number(input.rating) || 5)));
+
+  const payload: Record<string, unknown> = {
+    id,
+    itemId,
+    authorName,
+    rating,
+    comment,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (ownerUid) {
+    payload.ownerUid = sanitizeId(ownerUid, 'usr');
+  }
+
+  const path = `${COLLECTIONS.reviews}/${id}`;
+  try {
+    await setDoc(doc(db, COLLECTIONS.reviews, id), payload);
+    return {
+      id,
+      itemId,
+      authorName,
+      rating,
+      comment,
+      ownerUid: ownerUid ? sanitizeId(ownerUid, 'usr') : undefined,
+      createdAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteReviewInDb(reviewId: string): Promise<void> {
+  const cleanId = sanitizeId(reviewId, 'rev');
+  const path = `${COLLECTIONS.reviews}/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, COLLECTIONS.reviews, cleanId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

@@ -16,6 +16,8 @@ import type {
   OrderRecord,
   OrderStatus,
   RestaurantSettings,
+  Review,
+  ItemRatingSummary,
 } from './types';
 import {
   DEFAULT_CATEGORIES,
@@ -26,9 +28,12 @@ import { auth, googleProvider, testConnection } from './lib/firebase';
 import {
   checkUserIsAdmin,
   createOrderInDb,
+  createReviewInDb,
   deleteCategoryInDb,
   deleteMenuItemInDb,
+  deleteReviewInDb,
   fetchCatalog,
+  fetchReviews,
   fetchUserFavoritesFromDb,
   saveCategoryOrderInDb,
   saveSettingsToDb,
@@ -57,6 +62,7 @@ import { PrintedMenuModal } from './components/PrintedMenuModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderTrackerModal } from './components/OrderTrackerModal';
 import { AdminDashboard } from './components/AdminDashboard';
+import { FlyToCartLayer, type FlyingCartItem } from './components/FlyToCartLayer';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => storage.getLanguage());
@@ -87,6 +93,8 @@ export default function App() {
     () => storage.getCategories()[0]?.id ?? 'grills'
   );
   const [selectedItem, setSelectedItem] = useState<MenuItem | null>(null);
+  const [focusReviews, setFocusReviews] = useState(false);
+  const [reviews, setReviews] = useState<Review[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
@@ -98,6 +106,8 @@ export default function App() {
   );
   const [addedToastName, setAddedToastName] = useState<string | null>(null);
   const addedToastTimer = useRef<number | null>(null);
+  const [flyingItems, setFlyingItems] = useState<FlyingCartItem[]>([]);
+  const [cartBounceKey, setCartBounceKey] = useState(0);
 
   const isScrollingToSection = useRef(false);
 
@@ -210,6 +220,13 @@ export default function App() {
       .catch(() => {
         // Keep cached/default catalog displayed when offline
       });
+    fetchReviews()
+      .then((list) => {
+        if (active) setReviews(list);
+      })
+      .catch(() => {
+        // Keep empty review list when offline or unavailable
+      });
     return () => {
       active = false;
     };
@@ -320,15 +337,65 @@ export default function App() {
     [selectedItem, visibleItems]
   );
 
+  const reviewsByItem = useMemo(() => {
+    const map: Record<string, Review[]> = {};
+    for (const rev of reviews) {
+      if (!map[rev.itemId]) map[rev.itemId] = [];
+      map[rev.itemId].push(rev);
+    }
+    return map;
+  }, [reviews]);
+
+  const ratingSummaries = useMemo(() => {
+    const map: Record<string, ItemRatingSummary> = {};
+    for (const [itemId, list] of Object.entries(reviewsByItem)) {
+      if (list.length === 0) continue;
+      const sum = list.reduce((acc, r) => acc + r.rating, 0);
+      const withComment = list.find((r) => r.comment.trim().length > 0);
+      map[itemId] = {
+        average: sum / list.length,
+        count: list.length,
+        latestComment: withComment?.comment,
+        latestAuthor: withComment?.authorName,
+      };
+    }
+    return map;
+  }, [reviewsByItem]);
+
+  const handleOpenDetail = useCallback((item: MenuItem) => {
+    setFocusReviews(false);
+    setSelectedItem(item);
+  }, []);
+
+  const handleOpenReviews = useCallback((item: MenuItem) => {
+    setFocusReviews(true);
+    setSelectedItem(item);
+  }, []);
+
+  const handleSubmitReview = useCallback(
+    async (input: { itemId: string; authorName: string; rating: number; comment: string }) => {
+      const created = await createReviewInDb(input, currentUser?.uid);
+      setReviews((prev) => [created, ...prev]);
+    },
+    [currentUser?.uid]
+  );
+
+  const handleDeleteReview = useCallback(async (reviewId: string) => {
+    await deleteReviewInDb(reviewId);
+    setReviews((prev) => prev.filter((r) => r.id !== reviewId));
+  }, []);
+
   const handlePrevItem = useCallback(() => {
     if (visibleItems.length < 2 || selectedIndex < 0) return;
     const prevIdx = (selectedIndex - 1 + visibleItems.length) % visibleItems.length;
+    setFocusReviews(false);
     setSelectedItem(visibleItems[prevIdx]);
   }, [visibleItems, selectedIndex]);
 
   const handleNextItem = useCallback(() => {
     if (visibleItems.length < 2 || selectedIndex < 0) return;
     const nextIdx = (selectedIndex + 1) % visibleItems.length;
+    setFocusReviews(false);
     setSelectedItem(visibleItems[nextIdx]);
   }, [visibleItems, selectedIndex]);
 
@@ -344,17 +411,49 @@ export default function App() {
     () => cart.reduce((sum, item) => sum + item.quantity, 0),
     [cart]
   );
-  const cartSubtotal = useMemo(
-    () => cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
-    [cart]
-  );
+
+  const launchFlyToCart = useCallback((imageUrl: string, sourceRect?: DOMRect) => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced || !sourceRect) {
+      setCartBounceKey((k) => k + 1);
+      return;
+    }
+
+    const targetEl = document.querySelector('[data-cart-target="header"]');
+    if (!targetEl) {
+      setCartBounceKey((k) => k + 1);
+      return;
+    }
+
+    const targetRect = targetEl.getBoundingClientRect();
+    const id = `fly-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setFlyingItems((prev) => [
+      ...prev.slice(-5),
+      {
+        id,
+        imageUrl,
+        startX: sourceRect.left + sourceRect.width / 2,
+        startY: sourceRect.top + sourceRect.height / 2,
+        targetX: targetRect.left + targetRect.width / 2,
+        targetY: targetRect.top + targetRect.height / 2,
+      },
+    ]);
+  }, []);
+
+  const handleFlyLand = useCallback((id: string) => {
+    setFlyingItems((prev) => prev.filter((item) => item.id !== id));
+    setCartBounceKey((k) => k + 1);
+  }, []);
 
   const addToCart = useCallback(
     (
       item: MenuItem,
       variant: ItemVariant | undefined,
       quantity: number,
-      notes: string
+      notes: string,
+      sourceRect?: DOMRect
     ) => {
       const unitPrice = variant ? variant.price : item.price;
       const cartKey = `${item.id}::${variant?.id ?? 'base'}::${notes}`;
@@ -384,6 +483,7 @@ export default function App() {
           },
         ];
       });
+      launchFlyToCart(item.imageUrl, sourceRect);
       setAddedToastName(lang === 'ar' ? item.nameAr : item.nameEn);
       if (addedToastTimer.current !== null) {
         window.clearTimeout(addedToastTimer.current);
@@ -393,12 +493,12 @@ export default function App() {
         addedToastTimer.current = null;
       }, 1000);
     },
-    [lang]
+    [lang, launchFlyToCart]
   );
 
   const handleQuickAdd = useCallback(
-    (item: MenuItem) => {
-      addToCart(item, undefined, 1, '');
+    (item: MenuItem, sourceRect?: DOMRect) => {
+      addToCart(item, undefined, 1, '', sourceRect);
     },
     [addToCart]
   );
@@ -642,6 +742,7 @@ export default function App() {
         settings={settings}
         lang={lang}
         cartCount={cartCount}
+        cartBounceKey={cartBounceKey}
         hasTrackedOrder={recentOrderRefs.length > 0}
         onToggleLang={toggleLang}
         onOpenCart={() => setCartOpen(true)}
@@ -739,8 +840,10 @@ export default function App() {
                       lang={lang}
                       settings={settings}
                       isFavorite={favoriteSet.has(item.id)}
+                      ratingSummary={ratingSummaries[item.id]}
                       onToggleFavorite={toggleFavorite}
-                      onOpenDetail={setSelectedItem}
+                      onOpenDetail={handleOpenDetail}
+                      onOpenReviews={handleOpenReviews}
                       onQuickAdd={handleQuickAdd}
                     />
                   ))}
@@ -761,12 +864,11 @@ export default function App() {
       <FloatingActions
         lang={lang}
         settings={settings}
-        cartCount={cartCount}
-        cartSubtotal={cartSubtotal}
         chatOpen={chatOpen}
-        onOpenCart={() => setCartOpen(true)}
         onOpenChat={() => setChatOpen(true)}
       />
+
+      <FlyToCartLayer items={flyingItems} onLand={handleFlyLand} />
 
       {addedToastName && (
         <div
@@ -786,14 +888,22 @@ export default function App() {
         lang={lang}
         settings={settings}
         isFavorite={selectedItem ? favoriteSet.has(selectedItem.id) : false}
+        isAdmin={isAdmin}
+        reviews={selectedItem ? reviewsByItem[selectedItem.id] ?? [] : []}
+        focusReviews={focusReviews}
         canNavigate={visibleItems.length > 1 && selectedIndex >= 0}
         currentIndex={selectedIndex}
         totalCount={visibleItems.length}
         onPrev={handlePrevItem}
         onNext={handleNextItem}
         onToggleFavorite={toggleFavorite}
-        onClose={() => setSelectedItem(null)}
+        onClose={() => {
+          setSelectedItem(null);
+          setFocusReviews(false);
+        }}
         onAddToCart={addToCart}
+        onSubmitReview={handleSubmitReview}
+        onDeleteReview={handleDeleteReview}
       />
 
       <CartDrawer
