@@ -18,7 +18,10 @@ import {
 import type {
   CartItem,
   Category,
+  Coupon,
+  CouponType,
   DayShift,
+  ItemAddon,
   ItemBadge,
   MenuItem,
   OrderRecord,
@@ -44,6 +47,7 @@ const COLLECTIONS = {
   orderStatus: 'orderStatus',
   reviews: 'reviews',
   dayShifts: 'dayShifts',
+  coupons: 'coupons',
   admins: 'admins',
   users: 'users',
 } as const;
@@ -81,6 +85,9 @@ function buildSettingsPayload(settings: RestaurantSettings) {
     mapUrl: clampStr(settings.mapUrl, LIMITS.mapUrlMax),
     currencyAr: clampStr(settings.currencyAr, LIMITS.currencyMax) || 'ج.م',
     currencyEn: clampStr(settings.currencyEn, LIMITS.currencyMax) || 'EGP',
+    isOpen: settings.isOpen !== false,
+    closedMessageAr: clampStr(settings.closedMessageAr, LIMITS.closedMsgMax),
+    closedMessageEn: clampStr(settings.closedMessageEn, LIMITS.closedMsgMax),
     updatedAt: serverTimestamp(),
   };
   if (settings.logoUrl && settings.logoUrl.length <= LIMITS.imageUrlMax) {
@@ -106,6 +113,18 @@ function buildCategoryPayload(cat: Category) {
   return { id, payload };
 }
 
+function sanitizeAddons(addons?: ItemAddon[]): ItemAddon[] {
+  return (addons ?? [])
+    .slice(0, LIMITS.maxAddons)
+    .map((a, idx) => ({
+      id: sanitizeId(a.id || `a-${idx}`, 'a'),
+      labelAr: clampStr(a.labelAr, 60),
+      labelEn: clampStr(a.labelEn, 60),
+      price: Math.max(0, Math.min(50000, Number(a.price) || 0)),
+    }))
+    .filter((a) => a.labelAr.length > 0 || a.labelEn.length > 0);
+}
+
 function buildMenuItemPayload(item: MenuItem) {
   const id = sanitizeId(item.id, 'item');
   const categoryId = sanitizeId(item.categoryId, 'cat');
@@ -117,6 +136,7 @@ function buildMenuItemPayload(item: MenuItem) {
       labelEn: clampStr(v.labelEn, 60),
       price: Math.max(0, Math.min(50000, Number(v.price) || 0)),
     }));
+  const addons = sanitizeAddons(item.addons);
   const badges = (item.badges ?? [])
     .filter((b): b is ItemBadge => ALLOWED_BADGES.includes(b))
     .slice(0, LIMITS.maxBadges);
@@ -135,6 +155,7 @@ function buildMenuItemPayload(item: MenuItem) {
     updatedAt: serverTimestamp(),
   };
   if (variants.length > 0) payload.variants = variants;
+  if (addons.length > 0) payload.addons = addons;
   if (badges.length > 0) payload.badges = badges;
   return { id, payload };
 }
@@ -152,6 +173,8 @@ function sanitizeLineItem(line: CartItem): Record<string, unknown> {
   if (line.variantId) clean.variantId = sanitizeId(line.variantId, 'v');
   if (line.variantLabelAr) clean.variantLabelAr = clampStr(line.variantLabelAr, 60);
   if (line.variantLabelEn) clean.variantLabelEn = clampStr(line.variantLabelEn, 60);
+  const addons = sanitizeAddons(line.addons);
+  if (addons.length > 0) clean.addons = addons;
   if (line.notes) clean.notes = clampStr(line.notes, LIMITS.lineNotesMax);
   return clean;
 }
@@ -194,6 +217,13 @@ export async function fetchCatalog(): Promise<CatalogSnapshot> {
         mapUrl: String(settingsSnap.data().mapUrl ?? ''),
         currencyAr: String(settingsSnap.data().currencyAr ?? 'ج.م'),
         currencyEn: String(settingsSnap.data().currencyEn ?? 'EGP'),
+        isOpen: settingsSnap.data().isOpen !== false,
+        closedMessageAr: settingsSnap.data().closedMessageAr
+          ? String(settingsSnap.data().closedMessageAr)
+          : undefined,
+        closedMessageEn: settingsSnap.data().closedMessageEn
+          ? String(settingsSnap.data().closedMessageEn)
+          : undefined,
       } satisfies RestaurantSettings)
     : null;
 
@@ -221,6 +251,7 @@ export async function fetchCatalog(): Promise<CatalogSnapshot> {
       descriptionEn: String(data.descriptionEn ?? ''),
       price: Number(data.price ?? 0),
       variants: Array.isArray(data.variants) ? data.variants : undefined,
+      addons: Array.isArray(data.addons) ? data.addons : undefined,
       imageUrl: String(data.imageUrl ?? ''),
       available: Boolean(data.available),
       badges: Array.isArray(data.badges) ? data.badges : undefined,
@@ -342,8 +373,13 @@ export async function createOrderInDb(order: OrderRecord, ownerUid?: string): Pr
   );
   const deliveryFee =
     order.orderType === 'pickup' ? 0 : Math.max(0, Math.min(1000, Number(order.deliveryFee) || 0));
-  const subtotal = Math.max(0, Math.min(500000, Number(order.subtotal) || 0));
-  const total = subtotal + deliveryFee;
+  const subtotal = Math.max(0, Math.min(500000, Math.round((Number(order.subtotal) || 0) * 100) / 100));
+  const rawDiscount = Math.max(0, Math.min(subtotal, Number(order.discount) || 0));
+  const discount = Math.round(rawDiscount * 100) / 100;
+  const cleanCoupon = order.couponCode
+    ? order.couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, LIMITS.couponCodeMax)
+    : '';
+  const total = Math.max(0, Math.round((subtotal - discount + deliveryFee) * 100) / 100);
 
   const orderPayload: Record<string, unknown> = {
     id,
@@ -361,6 +397,12 @@ export async function createOrderInDb(order: OrderRecord, ownerUid?: string): Pr
     updatedAt: serverTimestamp(),
   };
 
+  if (discount > 0 && cleanCoupon) {
+    orderPayload.couponCode = cleanCoupon;
+    orderPayload.discount = discount;
+  } else if (discount > 0) {
+    orderPayload.discount = discount;
+  }
   if (order.orderType === 'delivery' && order.address) {
     orderPayload.address = clampStr(order.address, LIMITS.orderAddressMax);
   }
@@ -416,6 +458,8 @@ export function subscribeAdminOrders(
           notes: data.notes ? String(data.notes) : undefined,
           items: Array.isArray(data.items) ? (data.items as CartItem[]) : [],
           subtotal: Number(data.subtotal ?? 0),
+          couponCode: data.couponCode ? String(data.couponCode) : undefined,
+          discount: typeof data.discount === 'number' ? data.discount : undefined,
           deliveryFee: Number(data.deliveryFee ?? 0),
           total: Number(data.total ?? 0),
           language: data.language === 'en' ? 'en' : 'ar',
@@ -709,6 +753,93 @@ export async function deleteReviewInDb(reviewId: string): Promise<void> {
   const path = `${COLLECTIONS.reviews}/${cleanId}`;
   try {
     await deleteDoc(doc(db, COLLECTIONS.reviews, cleanId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function normalizeCouponCode(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, LIMITS.couponCodeMax);
+}
+
+function parseCouponDoc(id: string, data: Record<string, unknown>): Coupon {
+  const type: CouponType = data.type === 'fixed' ? 'fixed' : 'percent';
+  return {
+    code: String(data.code ?? id),
+    type,
+    value: Math.max(0, Number(data.value) || 0),
+    minOrder: Math.max(0, Number(data.minOrder) || 0),
+    active: Boolean(data.active),
+  };
+}
+
+export async function lookupCouponByCode(rawCode: string): Promise<Coupon | null> {
+  const code = normalizeCouponCode(rawCode);
+  if (!code) return null;
+  try {
+    const snap = await getDoc(doc(db, COLLECTIONS.coupons, code));
+    if (!snap.exists()) return null;
+    return parseCouponDoc(snap.id, snap.data() as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAdminCoupons(
+  onData: (coupons: Coupon[]) => void,
+  onError: (err: unknown) => void
+): Unsubscribe {
+  const q = query(collection(db, COLLECTIONS.coupons), limit(100));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const coupons = snapshot.docs
+        .map((d) => parseCouponDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.code.localeCompare(b.code));
+      onData(coupons);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.coupons);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function upsertCouponInDb(coupon: Coupon): Promise<void> {
+  const code = normalizeCouponCode(coupon.code);
+  if (!code) throw new Error('Invalid coupon code');
+  const type: CouponType = coupon.type === 'fixed' ? 'fixed' : 'percent';
+  const maxVal = type === 'percent' ? 100 : 50000;
+  const value = Math.max(1, Math.min(maxVal, Number(coupon.value) || 0));
+  const minOrder = Math.max(0, Math.min(50000, Number(coupon.minOrder) || 0));
+  const path = `${COLLECTIONS.coupons}/${code}`;
+  try {
+    await setDoc(doc(db, COLLECTIONS.coupons, code), {
+      code,
+      type,
+      value,
+      minOrder,
+      active: Boolean(coupon.active),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCouponInDb(rawCode: string): Promise<void> {
+  const code = normalizeCouponCode(rawCode);
+  if (!code) return;
+  const path = `${COLLECTIONS.coupons}/${code}`;
+  try {
+    await deleteDoc(doc(db, COLLECTIONS.coupons, code));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

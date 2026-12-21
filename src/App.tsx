@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
+import { Check, Clock } from 'lucide-react';
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
@@ -10,7 +10,9 @@ import {
 import type {
   CartItem,
   Category,
+  Coupon,
   DayShift,
+  ItemAddon,
   ItemVariant,
   Language,
   MenuItem,
@@ -32,6 +34,7 @@ import {
   createOrderInDb,
   createReviewInDb,
   deleteCategoryInDb,
+  deleteCouponInDb,
   deleteDayShiftWithOrdersInDb,
   deleteMenuItemInDb,
   deleteOrderInDb,
@@ -43,12 +46,14 @@ import {
   saveSettingsToDb,
   saveUserFavoritesToDb,
   seedDefaultMenuToFirestore,
+  subscribeAdminCoupons,
   subscribeAdminOrders,
   subscribeDayShifts,
   swapMenuItemOrderInDb,
   toggleMenuItemAvailabilityInDb,
   updateOrderStatusInDb,
   upsertCategoryInDb,
+  upsertCouponInDb,
   upsertMenuItemInDb,
 } from './lib/firebaseDb';
 import { storage } from './lib/storage';
@@ -76,6 +81,7 @@ export default function App() {
   const [settings, setSettings] = useState<RestaurantSettings>(() => storage.getSettings());
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [dayShifts, setDayShifts] = useState<DayShift[]>([]);
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [cart, setCart] = useState<CartItem[]>(() => storage.getCart());
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => storage.getFavorites());
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
@@ -109,6 +115,9 @@ export default function App() {
   const [trackerRef, setTrackerRef] = useState<string | null>(null);
   const [recentOrderRefs, setRecentOrderRefs] = useState<string[]>(() =>
     storage.getTrackedOrderRefs()
+  );
+  const [recentOrders, setRecentOrders] = useState<OrderRecord[]>(() =>
+    storage.getRecentOrders()
   );
   const [addedToastName, setAddedToastName] = useState<string | null>(null);
   const addedToastTimer = useRef<number | null>(null);
@@ -254,9 +263,16 @@ export default function App() {
         // Structured error logged in subscribeDayShifts
       }
     );
+    const unsubCoupons = subscribeAdminCoupons(
+      (liveCoupons) => setCoupons(liveCoupons),
+      () => {
+        // Structured error logged in subscribeAdminCoupons
+      }
+    );
     return () => {
       unsubOrders();
       unsubShifts();
+      unsubCoupons();
     };
   }, [view, authReady, isAdmin, adminUid]);
 
@@ -468,10 +484,21 @@ export default function App() {
       variant: ItemVariant | undefined,
       quantity: number,
       notes: string,
-      sourceRect?: DOMRect
+      sourceRect?: DOMRect,
+      selectedAddons?: ItemAddon[]
     ) => {
-      const unitPrice = variant ? variant.price : item.price;
-      const cartKey = `${item.id}::${variant?.id ?? 'base'}::${notes}`;
+      const cleanAddons = selectedAddons && selectedAddons.length > 0 ? selectedAddons : undefined;
+      const addonsKey = cleanAddons
+        ? cleanAddons
+            .map((a) => a.id)
+            .sort()
+            .join(',')
+        : 'no-addons';
+      const addonsTotal = cleanAddons
+        ? cleanAddons.reduce((sum, a) => sum + (Number(a.price) || 0), 0)
+        : 0;
+      const unitPrice = (variant ? variant.price : item.price) + addonsTotal;
+      const cartKey = `${item.id}::${variant?.id ?? 'base'}::${addonsKey}::${notes}`;
       setCart((prev) => {
         const existing = prev.find((line) => line.cartKey === cartKey);
         if (existing) {
@@ -492,6 +519,7 @@ export default function App() {
             variantId: variant?.id,
             variantLabelAr: variant?.labelAr,
             variantLabelEn: variant?.labelEn,
+            addons: cleanAddons,
             unitPrice,
             quantity,
             notes: notes || undefined,
@@ -545,13 +573,46 @@ export default function App() {
 
   const handleOrderComplete = async (order: OrderRecord) => {
     const cleanRef = order.reference.trim().toUpperCase().replace(/^#/, '');
+    const savedOrder = { ...order, reference: cleanRef };
     setRecentOrderRefs(storage.addTrackedOrderRef(cleanRef));
+    setRecentOrders(storage.addRecentOrder(savedOrder));
     try {
-      await createOrderInDb({ ...order, reference: cleanRef }, currentUser?.uid);
+      await createOrderInDb(savedOrder, currentUser?.uid);
     } finally {
       setCart([]);
     }
   };
+
+  const handleReorder = useCallback(
+    (order: OrderRecord) => {
+      if (!order.items || order.items.length === 0) return;
+      setCart((prev) => {
+        const next = [...prev];
+        for (const line of order.items) {
+          const existingIdx = next.findIndex((i) => i.cartKey === line.cartKey);
+          if (existingIdx >= 0) {
+            next[existingIdx] = {
+              ...next[existingIdx],
+              quantity: Math.min(50, next[existingIdx].quantity + line.quantity),
+            };
+          } else {
+            next.push({ ...line });
+          }
+        }
+        return next;
+      });
+      setCartOpen(true);
+      setAddedToastName(strings[lang].reorderedToast);
+      if (addedToastTimer.current !== null) {
+        window.clearTimeout(addedToastTimer.current);
+      }
+      addedToastTimer.current = window.setTimeout(() => {
+        setAddedToastName(null);
+        addedToastTimer.current = null;
+      }, 1600);
+    },
+    [lang]
+  );
 
   const scrollRafId = useRef<number | null>(null);
 
@@ -623,6 +684,7 @@ export default function App() {
         items={items}
         orders={orders}
         dayShifts={dayShifts}
+        coupons={coupons}
         settings={settings}
         onGoogleLogin={async () => {
           await signInWithPopup(auth, googleProvider);
@@ -634,6 +696,7 @@ export default function App() {
           await signOut(auth);
           setOrders([]);
           setDayShifts([]);
+          setCoupons([]);
         }}
         onExit={handleExitAdmin}
         onToggleLang={toggleLang}
@@ -734,6 +797,12 @@ export default function App() {
         onDeleteDayShift={async (shiftId: string, ordersInShift: OrderRecord[]) => {
           await deleteDayShiftWithOrdersInDb(shiftId, ordersInShift);
         }}
+        onUpsertCoupon={async (coupon: Coupon) => {
+          await upsertCouponInDb(coupon);
+        }}
+        onDeleteCoupon={async (code: string) => {
+          await deleteCouponInDb(code);
+        }}
         onSaveSettings={async (nextSettings) => {
           await saveSettingsToDb(nextSettings);
           setSettings(nextSettings);
@@ -775,6 +844,21 @@ export default function App() {
         onOpenTracker={() => openTracker()}
         onScrollTo={scrollToElement}
       />
+
+      {settings.isOpen === false && (
+        <div
+          role="status"
+          className="border-b border-amber-400/35 bg-amber-500/15 px-4 py-2.5 text-center text-xs sm:text-sm font-medium text-amber-100"
+        >
+          <span className="inline-flex items-center justify-center gap-2">
+            <Clock className="h-4 w-4 shrink-0 text-amber-300" />
+            <span>
+              {(lang === 'ar' ? settings.closedMessageAr : settings.closedMessageEn) ||
+                t.closedDefaultBanner}
+            </span>
+          </span>
+        </div>
+      )}
 
       <main>
         <HeroSection
@@ -960,12 +1044,14 @@ export default function App() {
         isOpen={trackerOpen}
         initialReference={trackerRef}
         recentRefs={recentOrderRefs}
+        recentOrders={recentOrders}
         lang={lang}
         settings={settings}
         onSelectRef={(ref) => {
           setTrackerRef(ref);
           setRecentOrderRefs(storage.addTrackedOrderRef(ref));
         }}
+        onReorder={handleReorder}
         onClose={() => setTrackerOpen(false)}
       />
 

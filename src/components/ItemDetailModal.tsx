@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Heart, Minus, Plus, Star, Trash2, X } from 'lucide-react';
-import type { ItemVariant, Language, MenuItem, RestaurantSettings, Review } from '../types';
+import type {
+  ItemAddon,
+  ItemVariant,
+  Language,
+  MenuItem,
+  RestaurantSettings,
+  Review,
+} from '../types';
 import { formatCurrency, strings } from '../lib/i18n';
 import { LIMITS } from '../lib/firebase';
 
@@ -19,7 +26,14 @@ interface ItemDetailModalProps {
   onNext: () => void;
   onToggleFavorite: (itemId: string) => void;
   onClose: () => void;
-  onAddToCart: (item: MenuItem, variant: ItemVariant | undefined, quantity: number, notes: string, sourceRect?: DOMRect) => void;
+  onAddToCart: (
+    item: MenuItem,
+    variant: ItemVariant | undefined,
+    quantity: number,
+    notes: string,
+    sourceRect?: DOMRect,
+    selectedAddons?: ItemAddon[]
+  ) => void;
   onSubmitReview: (input: { itemId: string; authorName: string; rating: number; comment: string }) => Promise<void>;
   onDeleteReview: (reviewId: string) => Promise<void>;
 }
@@ -45,6 +59,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
 }) => {
   const t = strings[lang];
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
+  const [selectedAddonIds, setSelectedAddonIds] = useState<string[]>([]);
   const [quantity, setQuantity] = useState(1);
   const [notes, setNotes] = useState('');
   const [reviewFormOpen, setReviewFormOpen] = useState(false);
@@ -62,6 +77,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   useEffect(() => {
     if (item) {
       setSelectedVariantId(item.variants?.[0]?.id ?? '');
+      setSelectedAddonIds([]);
       setQuantity(1);
       setNotes('');
       setReviewError('');
@@ -100,12 +116,27 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   if (!item) return null;
 
   const selectedVariant = item.variants?.find((v) => v.id === selectedVariantId);
-  const unitPrice = selectedVariant ? selectedVariant.price : item.price;
+  const selectedAddons = (item.addons ?? []).filter((a) => selectedAddonIds.includes(a.id));
+  const addonsTotal = selectedAddons.reduce((sum, a) => sum + (Number(a.price) || 0), 0);
+  const unitPrice = (selectedVariant ? selectedVariant.price : item.price) + addonsTotal;
   const lineTotal = unitPrice * quantity;
+
+  const toggleAddon = (addonId: string) => {
+    setSelectedAddonIds((prev) =>
+      prev.includes(addonId) ? prev.filter((id) => id !== addonId) : [...prev, addonId]
+    );
+  };
 
   const handleConfirm = () => {
     if (!item.available) return;
-    onAddToCart(item, selectedVariant, quantity, notes.trim(), heroImgRef.current?.getBoundingClientRect());
+    onAddToCart(
+      item,
+      selectedVariant,
+      quantity,
+      notes.trim(),
+      heroImgRef.current?.getBoundingClientRect(),
+      selectedAddons.length > 0 ? selectedAddons : undefined
+    );
     onClose();
   };
 
@@ -303,6 +334,52 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
                         <span>{lang === 'ar' ? variant.labelAr : variant.labelEn}</span>
                         <span className="tabular-nums font-bold">
                           {formatCurrency(variant.price, lang, settings)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {item.addons && item.addons.length > 0 && (
+              <div className="space-y-2.5">
+                <span className="block text-sm font-semibold text-[#F2D675]">
+                  {t.addonsTitle}
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {item.addons.map((addon) => {
+                    const checked = selectedAddonIds.includes(addon.id);
+                    return (
+                      <button
+                        key={addon.id}
+                        type="button"
+                        aria-pressed={checked}
+                        onClick={() => toggleAddon(addon.id)}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm transition-colors cursor-pointer min-h-[44px] ${
+                          checked
+                            ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#F2D675] font-semibold'
+                            : 'border-white/10 bg-[#181715] text-[#F5F2EA]/80 hover:border-white/25'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                              checked
+                                ? 'border-[#D4AF37] bg-[#D4AF37] text-[#0A0A0A]'
+                                : 'border-white/30'
+                            }`}
+                          >
+                            {checked && <Check className="h-3 w-3" strokeWidth={3} />}
+                          </span>
+                          <span className="truncate">
+                            {lang === 'ar' ? addon.labelAr : addon.labelEn}
+                          </span>
+                        </span>
+                        <span className="tabular-nums font-bold shrink-0 text-[#F2D675]/90">
+                          {addon.price > 0
+                            ? `+${formatCurrency(addon.price, lang, settings)}`
+                            : t.addonsFree}
                         </span>
                       </button>
                     );

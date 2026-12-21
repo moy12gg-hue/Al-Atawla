@@ -1,13 +1,21 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, MapPin, MessageCircle, X } from 'lucide-react';
-import type { CartItem, Language, OrderRecord, OrderType, RestaurantSettings } from '../types';
+import { CheckCircle2, MapPin, MessageCircle, Tag, X } from 'lucide-react';
+import type {
+  CartItem,
+  Coupon,
+  Language,
+  OrderRecord,
+  OrderType,
+  RestaurantSettings,
+} from '../types';
 import {
   buildWhatsAppOrderUrl,
   formatCurrency,
   strings,
   validateEgyptianPhone,
 } from '../lib/i18n';
+import { lookupCouponByCode, normalizeCouponCode } from '../lib/firebaseDb';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -34,6 +42,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [orderType, setOrderType] = useState<OrderType>('delivery');
   const [address, setAddress] = useState('');
   const [notes, setNotes] = useState('');
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
+  const [couponChecking, setCouponChecking] = useState(false);
+  const [couponError, setCouponError] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -42,21 +54,58 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     whatsappUrl: string;
   } | null>(null);
 
+  const isStoreClosed = settings.isOpen === false;
   const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  const couponEligible = appliedCoupon !== null && subtotal >= appliedCoupon.minOrder;
+  const discount = couponEligible && appliedCoupon
+    ? appliedCoupon.type === 'percent'
+      ? Math.min(subtotal, Math.round(((subtotal * appliedCoupon.value) / 100) * 100) / 100)
+      : Math.min(subtotal, Math.round(appliedCoupon.value * 100) / 100)
+    : 0;
   const deliveryFee = orderType === 'delivery' ? settings.deliveryFee : 0;
-  const total = subtotal + deliveryFee;
+  const total = Math.max(0, Math.round((subtotal - discount + deliveryFee) * 100) / 100);
+
+  const handleApplyCoupon = async () => {
+    const code = normalizeCouponCode(couponInput);
+    if (!code) return;
+    setCouponChecking(true);
+    setCouponError('');
+    try {
+      const found = await lookupCouponByCode(code);
+      if (!found) {
+        setAppliedCoupon(null);
+        setCouponError(t.couponInvalid);
+        return;
+      }
+      if (!found.active) {
+        setAppliedCoupon(null);
+        setCouponError(t.couponInactive);
+        return;
+      }
+      if (subtotal < found.minOrder) {
+        setAppliedCoupon(null);
+        setCouponError(`${t.couponMinOrder} ${formatCurrency(found.minOrder, lang, settings)}`);
+        return;
+      }
+      setAppliedCoupon(found);
+      setCouponInput(found.code);
+    } finally {
+      setCouponChecking(false);
+    }
+  };
 
   const handleClose = () => {
     setConfirmedOrder(null);
     setErrors({});
     setSubmitError('');
+    setCouponError('');
     setSubmitting(false);
     onClose();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || isStoreClosed) return;
     const nextErrors: Record<string, string> = {};
     if (customerName.trim().length < 2) nextErrors.name = t.errName;
     if (!validateEgyptianPhone(customerPhone)) nextErrors.phone = t.errPhone;
@@ -81,6 +130,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       notes: notes.trim() || undefined,
       items: [...items],
       subtotal,
+      couponCode: discount > 0 && appliedCoupon ? appliedCoupon.code : undefined,
+      discount: discount > 0 ? discount : undefined,
       deliveryFee,
       total,
       language: lang,
@@ -102,6 +153,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setSubmitting(false);
     }
     setConfirmedOrder({ order, whatsappUrl });
+    setAppliedCoupon(null);
+    setCouponInput('');
 
     // Open WhatsApp link in a safe anchor navigation / new tab without window.alert
     const anchor = document.createElement('a');
@@ -298,11 +351,80 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     />
                   </div>
 
+                  <div className="space-y-1.5">
+                    <label htmlFor="checkout-coupon" className="block text-sm font-medium">
+                      {t.couponCodeLabel}
+                    </label>
+                    <div className="flex gap-2">
+                      <div className="relative flex-1">
+                        <Tag className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#D4AF37]/70" />
+                        <input
+                          id="checkout-coupon"
+                          type="text"
+                          dir="ltr"
+                          value={couponInput}
+                          disabled={Boolean(appliedCoupon)}
+                          onChange={(e) => {
+                            setCouponInput(e.target.value.toUpperCase());
+                            setCouponError('');
+                          }}
+                          placeholder={t.couponPlaceholder}
+                          className="w-full rounded-xl border border-white/10 bg-[#181715] ps-9 pe-3 py-2.5 text-sm font-mono text-[#F5F2EA] placeholder:text-[#F5F2EA]/35 focus:border-[#D4AF37]/60 focus:outline-none disabled:opacity-70 min-h-[44px] text-start"
+                        />
+                      </div>
+                      {appliedCoupon ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppliedCoupon(null);
+                            setCouponInput('');
+                            setCouponError('');
+                          }}
+                          className="rounded-xl border border-red-400/40 bg-red-500/10 px-4 text-xs font-bold text-red-300 hover:bg-red-500/20 cursor-pointer shrink-0 min-h-[44px]"
+                        >
+                          {t.removeCoupon}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={couponChecking || !couponInput.trim()}
+                          onClick={handleApplyCoupon}
+                          className="rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/15 px-4 text-xs font-bold text-[#F2D675] hover:bg-[#D4AF37]/25 disabled:opacity-50 cursor-pointer shrink-0 min-h-[44px]"
+                        >
+                          {couponChecking ? '...' : t.applyCoupon}
+                        </button>
+                      )}
+                    </div>
+                    {couponError && (
+                      <p className="text-xs text-red-400">{couponError}</p>
+                    )}
+                    {appliedCoupon && couponEligible && (
+                      <p className="text-xs font-semibold text-emerald-300">
+                        {t.couponApplied}: {appliedCoupon.code} (
+                        {appliedCoupon.type === 'percent'
+                          ? `${appliedCoupon.value}%`
+                          : formatCurrency(appliedCoupon.value, lang, settings)}
+                        )
+                      </p>
+                    )}
+                  </div>
+
                   <div className="rounded-2xl border border-white/10 bg-[#161513] p-4 space-y-1.5 text-sm">
                     <div className="flex justify-between text-[#F5F2EA]/75">
                       <span>{t.subtotal}</span>
                       <span className="tabular-nums">{formatCurrency(subtotal, lang, settings)}</span>
                     </div>
+                    {discount > 0 && (
+                      <div className="flex justify-between text-emerald-300 font-medium">
+                        <span>
+                          {t.discountLabel}
+                          {appliedCoupon ? ` (${appliedCoupon.code})` : ''}
+                        </span>
+                        <span className="tabular-nums">
+                          -{formatCurrency(discount, lang, settings)}
+                        </span>
+                      </div>
+                    )}
                     {orderType === 'delivery' && (
                       <div className="flex justify-between text-[#F5F2EA]/75">
                         <span>{t.deliveryFee}</span>
@@ -319,17 +441,29 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
 
                 <div className="border-t border-white/10 bg-[#0E0E0C] p-4 pb-safe space-y-2">
+                  {isStoreClosed && (
+                    <p className="text-center text-xs text-amber-200">
+                      {(lang === 'ar' ? settings.closedMessageAr : settings.closedMessageEn) ||
+                        t.closedDefaultBanner}
+                    </p>
+                  )}
                   {submitError && (
                     <p className="text-center text-xs text-amber-300">{submitError}</p>
                   )}
                   <button
                     type="submit"
-                    disabled={submitting}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] disabled:opacity-65 py-3.5 text-sm sm:text-base font-bold text-[#071A0E] transition-colors cursor-pointer min-h-[50px]"
+                    disabled={submitting || isStoreClosed}
+                    className={`inline-flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-sm sm:text-base font-bold transition-colors min-h-[50px] ${
+                      isStoreClosed
+                        ? 'bg-white/10 text-[#F5F2EA]/40 cursor-not-allowed'
+                        : 'bg-[#25D366] hover:bg-[#20bd5a] disabled:opacity-65 text-[#071A0E] cursor-pointer'
+                    }`}
                   >
                     <MessageCircle className="h-5 w-5" />
                     <span>
-                      {submitting
+                      {isStoreClosed
+                        ? t.restaurantClosed
+                        : submitting
                         ? lang === 'ar'
                           ? 'جاري حفظ الطلب...'
                           : 'Saving order...'

@@ -62,7 +62,8 @@ service cloud.firestore {
           'nameAr', 'nameEn', 'taglineAr', 'taglineEn', 'logoUrl',
           'addressAr', 'addressEn', 'hoursAr', 'hoursEn',
           'phone', 'secondaryPhone', 'whatsappNumber',
-          'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn', 'updatedAt'
+          'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn',
+          'isOpen', 'closedMessageAr', 'closedMessageEn', 'updatedAt'
         ])
         && isBoundedString(data.nameAr, 1, 80)
         && isBoundedString(data.nameEn, 1, 80)
@@ -80,6 +81,9 @@ service cloud.firestore {
         && isBoundedString(data.mapUrl, 0, 500)
         && isBoundedString(data.currencyAr, 1, 16)
         && isBoundedString(data.currencyEn, 1, 16)
+        && (!('isOpen' in data) || data.isOpen is bool)
+        && isOptionalBoundedString(data, 'closedMessageAr', 240)
+        && isOptionalBoundedString(data, 'closedMessageEn', 240)
         && data.updatedAt == request.time;
     }
 
@@ -123,6 +127,24 @@ service cloud.firestore {
       );
     }
 
+    function isValidAddons(data) {
+      return !('addons' in data) || (
+        data.addons is list
+        && data.addons.size() <= 16
+        && (data.addons.size() == 0 || (
+          data.addons[0] is map
+          && data.addons[0].keys().hasAll(['id', 'labelAr', 'labelEn', 'price'])
+          && data.addons[0].keys().hasOnly(['id', 'labelAr', 'labelEn', 'price'])
+          && isValidId(data.addons[0].id)
+          && isBoundedString(data.addons[0].labelAr, 0, 60)
+          && isBoundedString(data.addons[0].labelEn, 0, 60)
+          && data.addons[0].price is number
+          && data.addons[0].price >= 0
+          && data.addons[0].price <= 50000
+        ))
+      );
+    }
+
     function isValidMenuItem(data, itemId) {
       return data.keys().hasAll([
           'id', 'categoryId', 'nameAr', 'nameEn',
@@ -132,7 +154,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'categoryId', 'nameAr', 'nameEn',
           'descriptionAr', 'descriptionEn', 'price',
-          'variants', 'imageUrl', 'available', 'badges', 'sortOrder', 'updatedAt'
+          'variants', 'addons', 'imageUrl', 'available', 'badges', 'sortOrder', 'updatedAt'
         ])
         && data.id == itemId
         && isValidId(data.id)
@@ -145,6 +167,7 @@ service cloud.firestore {
         && isBoundedString(data.imageUrl, 0, 200000)
         && data.available is bool
         && isValidVariants(data)
+        && isValidAddons(data)
         && isValidBadges(data)
         && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 5000
         && data.updatedAt == request.time;
@@ -156,7 +179,7 @@ service cloud.firestore {
         && item.keys().hasOnly([
           'cartKey', 'itemId', 'nameAr', 'nameEn', 'imageUrl',
           'variantId', 'variantLabelAr', 'variantLabelEn',
-          'unitPrice', 'quantity', 'notes'
+          'addons', 'unitPrice', 'quantity', 'notes'
         ])
         && isBoundedString(item.cartKey, 1, 300)
         && isValidId(item.itemId)
@@ -166,6 +189,7 @@ service cloud.firestore {
         && isOptionalBoundedString(item, 'variantId', 128)
         && isOptionalBoundedString(item, 'variantLabelAr', 60)
         && isOptionalBoundedString(item, 'variantLabelEn', 60)
+        && isValidAddons(item)
         && isOptionalBoundedString(item, 'notes', 300)
         && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 50000
         && item.quantity is number && item.quantity >= 1 && item.quantity <= 100;
@@ -180,8 +204,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'reference', 'customerName', 'customerPhone',
           'orderType', 'address', 'notes', 'items', 'subtotal',
-          'deliveryFee', 'total', 'language', 'status', 'ownerUid',
-          'createdAt', 'updatedAt'
+          'couponCode', 'discount', 'deliveryFee', 'total',
+          'language', 'status', 'ownerUid', 'createdAt', 'updatedAt'
         ])
         && data.id == orderId
         && isValidId(data.id)
@@ -191,12 +215,14 @@ service cloud.firestore {
         && data.orderType in ['delivery', 'pickup']
         && isOptionalBoundedString(data, 'address', 300)
         && isOptionalBoundedString(data, 'notes', 500)
+        && isOptionalBoundedString(data, 'couponCode', 40)
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 40
         && isValidOrderLineItem(data.items[0])
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000
+        && (!('discount' in data) || (data.discount is number && data.discount >= 0 && data.discount <= data.subtotal && data.discount <= 500000))
         && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000
         && (data.orderType == 'delivery' || data.deliveryFee == 0)
-        && data.total is number && data.total == data.subtotal + data.deliveryFee
+        && data.total is number && data.total >= 0 && data.total == (data.subtotal - (('discount' in data) ? data.discount : 0)) + data.deliveryFee
         && data.language in ['ar', 'en']
         && data.status in ['new', 'confirmed', 'completed', 'cancelled']
         && data.updatedAt == request.time;
@@ -221,6 +247,8 @@ service cloud.firestore {
         && data.customerPhone == existing().customerPhone
         && data.orderType == existing().orderType
         && data.subtotal == existing().subtotal
+        && (!('discount' in existing()) || data.discount == existing().discount)
+        && (!('couponCode' in existing()) || data.couponCode == existing().couponCode)
         && data.deliveryFee == existing().deliveryFee
         && data.total == existing().total
         && data.language == existing().language;
@@ -324,6 +352,21 @@ service cloud.firestore {
         && data.revenue == existing().revenue;
     }
 
+    function isValidCoupon(data, code) {
+      return data.keys().hasAll(['code', 'type', 'value', 'minOrder', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'type', 'value', 'minOrder', 'active', 'updatedAt'])
+        && data.code == code
+        && isValidId(code)
+        && code.size() <= 40
+        && code.matches('^[A-Z0-9_\\-]+$')
+        && data.type in ['percent', 'fixed']
+        && data.value is number && data.value > 0
+        && ((data.type == 'percent' && data.value <= 100) || (data.type == 'fixed' && data.value <= 50000))
+        && data.minOrder is number && data.minOrder >= 0 && data.minOrder <= 50000
+        && data.active is bool
+        && data.updatedAt == request.time;
+    }
+
     // ---------------------------------------------------------
     // Public Connectivity Check (read-only single doc, no PII)
     // ---------------------------------------------------------
@@ -344,7 +387,8 @@ service cloud.firestore {
           'nameAr', 'nameEn', 'taglineAr', 'taglineEn', 'logoUrl',
           'addressAr', 'addressEn', 'hoursAr', 'hoursEn',
           'phone', 'secondaryPhone', 'whatsappNumber',
-          'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn', 'updatedAt'
+          'deliveryFee', 'mapUrl', 'currencyAr', 'currencyEn',
+          'isOpen', 'closedMessageAr', 'closedMessageEn', 'updatedAt'
         ]);
       allow delete: if isAdmin() && settingId == 'restaurant';
     }
@@ -377,7 +421,7 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId))
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'categoryId', 'nameAr', 'nameEn', 'descriptionAr', 'descriptionEn',
-          'price', 'variants', 'imageUrl', 'available', 'badges', 'sortOrder', 'updatedAt'
+          'price', 'variants', 'addons', 'imageUrl', 'available', 'badges', 'sortOrder', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(itemId);
     }
@@ -450,6 +494,21 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(shiftId) && isValidDayShiftUpdate(incoming(), shiftId)
         && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(shiftId);
+    }
+
+    // ---------------------------------------------------------
+    // Promo / Discount Coupons (Exact-Code Get, Admin CRUD)
+    // ---------------------------------------------------------
+    match /coupons/{code} {
+      allow get: if isValidId(code);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(code) && isValidCoupon(incoming(), code);
+      allow update: if isAdmin() && isValidId(code) && isValidCoupon(incoming(), code)
+        && incoming().code == existing().code
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'type', 'value', 'minOrder', 'active', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(code);
     }
 
     // ---------------------------------------------------------

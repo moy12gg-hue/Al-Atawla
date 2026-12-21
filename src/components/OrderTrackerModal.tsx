@@ -8,12 +8,13 @@ import {
   ClipboardCheck,
   Copy,
   MessageCircle,
+  RotateCcw,
   Search,
   Store,
   X,
   XCircle,
 } from 'lucide-react';
-import type { Language, OrderStatusTracker, RestaurantSettings } from '../types';
+import type { Language, OrderRecord, OrderStatusTracker, RestaurantSettings } from '../types';
 import {
   buildWhatsAppOrderInquiryUrl,
   formatCurrency,
@@ -26,9 +27,11 @@ interface OrderTrackerModalProps {
   isOpen: boolean;
   initialReference: string | null;
   recentRefs: string[];
+  recentOrders: OrderRecord[];
   lang: Language;
   settings: RestaurantSettings;
   onSelectRef: (ref: string) => void;
+  onReorder: (order: OrderRecord) => void;
   onClose: () => void;
 }
 
@@ -36,9 +39,11 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
   isOpen,
   initialReference,
   recentRefs,
+  recentOrders,
   lang,
   settings,
   onSelectRef,
+  onReorder,
   onClose,
 }) => {
   const t = strings[lang];
@@ -362,7 +367,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                     </ol>
                   )}
 
-                  <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-white/10 pt-4">
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5 border-t border-white/10 pt-4">
                     <span className="text-[11px] text-[#F5F2EA]/50 tabular-nums">
                       {t.lastUpdated}:{' '}
                       {new Date(tracker.updatedAt).toLocaleString(
@@ -370,15 +375,38 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                         { timeStyle: 'short', dateStyle: 'short' }
                       )}
                     </span>
-                    <a
-                      href={buildWhatsAppOrderInquiryUrl(tracker.reference, lang, settings)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] px-4 py-2.5 text-xs font-bold text-[#071A0E] min-h-[42px]"
-                    >
-                      <MessageCircle className="h-4 w-4" />
-                      <span>{t.askOnWhatsApp}</span>
-                    </a>
+                    <div className="flex w-full sm:w-auto flex-col sm:flex-row gap-2">
+                      {(() => {
+                        const matched = recentOrders.find(
+                          (o) =>
+                            o.reference.toUpperCase() === tracker.reference.toUpperCase() &&
+                            o.items.length > 0
+                        );
+                        if (!matched) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onReorder(matched);
+                              onClose();
+                            }}
+                            className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 px-4 py-2.5 text-xs font-bold text-[#F2D675] min-h-[42px] cursor-pointer"
+                          >
+                            <RotateCcw className="h-4 w-4" />
+                            <span>{t.reorderBtn}</span>
+                          </button>
+                        );
+                      })()}
+                      <a
+                        href={buildWhatsAppOrderInquiryUrl(tracker.reference, lang, settings)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] px-4 py-2.5 text-xs font-bold text-[#071A0E] min-h-[42px]"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        <span>{t.askOnWhatsApp}</span>
+                      </a>
+                    </div>
                   </div>
                 </div>
               )}

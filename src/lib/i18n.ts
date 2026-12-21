@@ -180,6 +180,50 @@ export const strings = {
     completedShort: 'مكتمل',
     cancelledShort: 'ملغي',
     closedAtLabel: 'تاريخ الإغلاق',
+    tabTools: 'الكوبونات و QR',
+    restaurantOpen: 'مفتوح الآن',
+    restaurantClosed: 'مغلق مؤقتاً',
+    closedDefaultBanner: 'نعتذر، المطعم مغلق مؤقتاً ولا نستقبل طلبات في الوقت الحالي. يمكنك تصفح المنيو وسنعود قريباً!',
+    closedSettingsTitle: 'حالة استقبال الطلبات',
+    closedMsgArLabel: 'رسالة الإغلاق (عربي)',
+    closedMsgEnLabel: 'رسالة الإغلاق (إنجليزي)',
+    soundAlertOn: 'تنبيه صوتي مفعل',
+    soundAlertOff: 'التنبيه مكتوم',
+    testSound: 'تجربة الصوت',
+    newOrderBanner: 'طلب جديد وصل الآن!',
+    printReceipt: 'طباعة الفاتورة',
+    exportCsv: 'تصدير Excel',
+    printReport: 'طباعة التقرير',
+    addonsTitle: 'إضافات اختيارية',
+    addonsFree: 'مجاني',
+    addonsEditorTitle: 'إضافات اختيارية (اختيار متعدد)',
+    addAddon: 'إضافة خيار',
+    quickAddPresets: 'إضافات سريعة:',
+    couponCodeLabel: 'كود الخصم (اختياري)',
+    couponPlaceholder: 'مثال: WELCOME10',
+    applyCoupon: 'تطبيق',
+    removeCoupon: 'إزالة',
+    couponApplied: 'تم تطبيق الكوبون',
+    couponInvalid: 'كود الخصم غير صحيح أو منتهي.',
+    couponInactive: 'هذا الكوبون متوقف حالياً.',
+    couponMinOrder: 'الحد الأدنى لتطبيق الكوبون هو',
+    discountLabel: 'الخصم',
+    couponsSectionTitle: 'كوبونات الخصم',
+    couponTypePercent: 'نسبة %',
+    couponTypeFixed: 'مبلغ ثابت',
+    couponValueLabel: 'قيمة الخصم',
+    couponMinOrderLabel: 'الحد الأدنى للطلب',
+    saveCoupon: 'حفظ الكوبون',
+    noCouponsYet: 'لا توجد كوبونات خصم بعد.',
+    activeLabel: 'مفعل',
+    pausedLabel: 'متوقف',
+    qrSectionTitle: 'باركود المنيو (QR Code)',
+    qrSubtitle: 'اطبع الكود أو احفظه على الموبايل لوضعه على الطاولات وأكياس الدليفري.',
+    qrTargetUrl: 'رابط المنيو',
+    downloadQrPng: 'تحميل PNG',
+    printQrTent: 'طباعة كارت الطاولة',
+    reorderBtn: 'إعادة الطلب',
+    reorderedToast: 'تمت إضافة أصناف الطلب إلى السلة',
   },
   en: {
     navMenu: 'Menu',
@@ -360,6 +404,50 @@ export const strings = {
     completedShort: 'done',
     cancelledShort: 'cancelled',
     closedAtLabel: 'Closed',
+    tabTools: 'Coupons & QR',
+    restaurantOpen: 'Open Now',
+    restaurantClosed: 'Temporarily Closed',
+    closedDefaultBanner: 'Sorry, we are temporarily closed and not accepting orders right now. Feel free to browse the menu!',
+    closedSettingsTitle: 'Order Acceptance Status',
+    closedMsgArLabel: 'Closure message (Arabic)',
+    closedMsgEnLabel: 'Closure message (English)',
+    soundAlertOn: 'Order alert sound on',
+    soundAlertOff: 'Order alert muted',
+    testSound: 'Test sound',
+    newOrderBanner: 'New order just arrived!',
+    printReceipt: 'Print Receipt',
+    exportCsv: 'Export Excel',
+    printReport: 'Print Report',
+    addonsTitle: 'Optional Add-ons',
+    addonsFree: 'Free',
+    addonsEditorTitle: 'Optional Add-ons (multi-select)',
+    addAddon: 'Add add-on',
+    quickAddPresets: 'Quick presets:',
+    couponCodeLabel: 'Promo Code (optional)',
+    couponPlaceholder: 'e.g. WELCOME10',
+    applyCoupon: 'Apply',
+    removeCoupon: 'Remove',
+    couponApplied: 'Coupon applied',
+    couponInvalid: 'Invalid or unknown promo code.',
+    couponInactive: 'This promo code is currently inactive.',
+    couponMinOrder: 'Minimum order for this coupon is',
+    discountLabel: 'Discount',
+    couponsSectionTitle: 'Promo Coupons',
+    couponTypePercent: 'Percent %',
+    couponTypeFixed: 'Fixed Amount',
+    couponValueLabel: 'Discount Value',
+    couponMinOrderLabel: 'Minimum Order',
+    saveCoupon: 'Save Coupon',
+    noCouponsYet: 'No promo coupons created yet.',
+    activeLabel: 'Active',
+    pausedLabel: 'Paused',
+    qrSectionTitle: 'Menu QR Code',
+    qrSubtitle: 'Download or print a branded QR card for tables and delivery bags.',
+    qrTargetUrl: 'Menu URL',
+    downloadQrPng: 'Download PNG',
+    printQrTent: 'Print Table Card',
+    reorderBtn: 'Reorder',
+    reorderedToast: 'Order items added to your cart',
   },
 } as const;
 
@@ -387,10 +475,17 @@ export function buildWhatsAppOrderUrl(order: OrderRecord, settings: RestaurantSe
     const variant = item.variantLabelAr
       ? ` (${isAr ? item.variantLabelAr : item.variantLabelEn})`
       : '';
+    const addonsText = (item.addons ?? [])
+      .map((a) => (isAr ? a.labelAr : a.labelEn))
+      .filter(Boolean)
+      .join(isAr ? '، ' : ', ');
+    const addonLine = addonsText ? `\n   + ${addonsText}` : '';
     const lineTotal = item.unitPrice * item.quantity;
     const note = item.notes ? `\n   ${isAr ? 'ملاحظة' : 'Note'}: ${item.notes}` : '';
-    return `${idx + 1}. ${name}${variant} × ${item.quantity} — ${lineTotal} ${unit}${note}`;
+    return `${idx + 1}. ${name}${variant} × ${item.quantity} — ${lineTotal} ${unit}${addonLine}${note}`;
   });
+
+  const discountVal = Number(order.discount ?? 0);
 
   const lines = isAr
     ? [
@@ -407,6 +502,9 @@ export function buildWhatsAppOrderUrl(order: OrderRecord, settings: RestaurantSe
         ...itemLines,
         '──────────────',
         `المجموع الفرعي: ${order.subtotal} ${unit}`,
+        discountVal > 0
+          ? `الخصم${order.couponCode ? ` (${order.couponCode})` : ''}: -${discountVal} ${unit}`
+          : '',
         order.orderType === 'delivery' ? `رسوم التوصيل: ${order.deliveryFee} ${unit}` : '',
         `*الإجمالي النهائي: ${order.total} ${unit}*`,
         order.notes ? `ملاحظات عامة: ${order.notes}` : '',
@@ -425,6 +523,9 @@ export function buildWhatsAppOrderUrl(order: OrderRecord, settings: RestaurantSe
         ...itemLines,
         '──────────────',
         `Subtotal: ${order.subtotal} ${unit}`,
+        discountVal > 0
+          ? `Discount${order.couponCode ? ` (${order.couponCode})` : ''}: -${discountVal} ${unit}`
+          : '',
         order.orderType === 'delivery' ? `Delivery Fee: ${order.deliveryFee} ${unit}` : '',
         `*Grand Total: ${order.total} ${unit}*`,
         order.notes ? `Order Notes: ${order.notes}` : '',

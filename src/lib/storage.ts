@@ -137,6 +137,8 @@ const KEYS = {
   orders: 'atawla_orders_v1',
   favorites: 'atawla_favorites_v1',
   trackedOrders: 'atawla_tracked_orders_v1',
+  recentOrders: 'atawla_recent_orders_v1',
+  orderSound: 'atawla_admin_sound_v1',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -248,6 +250,28 @@ export const storage = {
     const next = [clean, ...this.getTrackedOrderRefs().filter((r) => r !== clean)].slice(0, 5);
     writeJson(KEYS.trackedOrders, next);
     return next;
+  },
+
+  getRecentOrders(): OrderRecord[] {
+    return readJson<OrderRecord[]>(KEYS.recentOrders, []);
+  },
+  addRecentOrder(order: OrderRecord): OrderRecord[] {
+    const cleanRef = order.reference.trim().toUpperCase().replace(/^#/, '');
+    const next = [
+      { ...order, reference: cleanRef },
+      ...this.getRecentOrders().filter((o) => o.reference.toUpperCase() !== cleanRef),
+    ].slice(0, 5);
+    writeJson(KEYS.recentOrders, next);
+    return next;
+  },
+
+  getOrderSoundEnabled(): boolean {
+    const raw = localStorage.getItem(KEYS.orderSound);
+    if (raw === null) return true;
+    return raw === 'true';
+  },
+  setOrderSoundEnabled(enabled: boolean): void {
+    localStorage.setItem(KEYS.orderSound, enabled ? 'true' : 'false');
   },
 
   resetMenuDefaults(): {

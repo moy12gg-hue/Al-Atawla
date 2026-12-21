@@ -1,31 +1,39 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Bell,
   CalendarDays,
   CalendarPlus,
   Database,
   Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   History,
   ImagePlus,
   LayoutDashboard,
   LogOut,
   Package,
   Plus,
+  Printer,
   RotateCcw,
   Settings,
   ShoppingBag,
   Tags,
   Trash2,
+  Volume2,
+  VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
   Category,
+  Coupon,
   DayShift,
+  ItemAddon,
   ItemBadge,
   ItemVariant,
   Language,
@@ -38,7 +46,12 @@ import { formatCurrency, strings } from '../lib/i18n';
 import { IMG_GRILLS } from '../data/seedMenu';
 import { compressImageFile, type CreateDayShiftInput } from '../lib/firebaseDb';
 import { isQuotaExceededError, LIMITS } from '../lib/firebase';
+import { storage } from '../lib/storage';
+import { playNewOrderChime } from '../lib/soundAlert';
+import { printDailyReport, printOrderReceipt } from '../lib/printReceipt';
+import { exportOrdersCsv } from '../lib/exportReports';
 import { BrandLogo } from './BrandLogo';
+import { AdminToolsTab } from './AdminToolsTab';
 
 interface AdminDashboardProps {
   lang: Language;
@@ -50,6 +63,7 @@ interface AdminDashboardProps {
   items: MenuItem[];
   orders: OrderRecord[];
   dayShifts: DayShift[];
+  coupons: Coupon[];
   settings: RestaurantSettings;
   onGoogleLogin: () => Promise<void>;
   onEmailPasswordLogin: (email: string, password: string) => Promise<void>;
@@ -68,11 +82,22 @@ interface AdminDashboardProps {
   onDeleteOrder: (orderId: string, reference: string) => Promise<void>;
   onStartNewDay: (input: CreateDayShiftInput) => Promise<void>;
   onDeleteDayShift: (shiftId: string, ordersInShift: OrderRecord[]) => Promise<void>;
+  onUpsertCoupon: (coupon: Coupon) => Promise<void>;
+  onDeleteCoupon: (code: string) => Promise<void>;
   onSaveSettings: (settings: RestaurantSettings) => Promise<void>;
   onResetDefaults: () => Promise<void>;
 }
 
-type AdminTab = 'overview' | 'orders' | 'items' | 'categories' | 'settings';
+type AdminTab = 'overview' | 'orders' | 'items' | 'categories' | 'tools' | 'settings';
+
+const ADDON_PRESETS: Array<{ id: string; labelAr: string; labelEn: string; price: number }> = [
+  { id: 'addon-tahini', labelAr: 'طحينة', labelEn: 'Tahini', price: 15 },
+  { id: 'addon-pickles', labelAr: 'مخلل', labelEn: 'Pickles', price: 10 },
+  { id: 'addon-fries', labelAr: 'بطاطس', labelEn: 'Fries', price: 25 },
+  { id: 'addon-bread', labelAr: 'عيش إضافي', labelEn: 'Extra Bread', price: 10 },
+  { id: 'addon-cola', labelAr: 'كوكاكولا', labelEn: 'Coca-Cola', price: 25 },
+  { id: 'addon-spicy-toumeya', labelAr: 'ثومية حارة', labelEn: 'Spicy Toumeya', price: 15 },
+];
 
 const STATUS_STYLES: Record<OrderStatus, string> = {
   new: 'text-[#F2D675] border-[#D4AF37]/40 bg-[#D4AF37]/10',
@@ -109,6 +134,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   items,
   orders,
   dayShifts,
+  coupons,
   settings,
   onGoogleLogin,
   onEmailPasswordLogin,
@@ -127,6 +153,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onDeleteOrder,
   onStartNewDay,
   onDeleteDayShift,
+  onUpsertCoupon,
+  onDeleteCoupon,
   onSaveSettings,
   onResetDefaults,
 }) => {
@@ -154,14 +182,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [itemCatFilter, setItemCatFilter] = useState<string>('all');
   const [toast, setToast] = useState('');
   const [errorToast, setErrorToast] = useState('');
+  const [soundEnabled, setSoundEnabled] = useState(() => storage.getOrderSoundEnabled());
+  const [newOrderAlertRef, setNewOrderAlertRef] = useState<string | null>(null);
+  const [togglingStoreOpen, setTogglingStoreOpen] = useState(false);
+  const seenOrderIdsRef = useRef<Set<string> | null>(null);
 
   // Editors
   const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
   const [itemPriceInput, setItemPriceInput] = useState<string>('');
   const [variantPriceInputs, setVariantPriceInputs] = useState<Record<string, string>>({});
+  const [addonPriceInputs, setAddonPriceInputs] = useState<Record<string, string>>({});
   const [editingCat, setEditingCat] = useState<Category | null>(null);
   const [draftSettings, setDraftSettings] = useState<RestaurantSettings>(settings);
   const [deliveryFeeInput, setDeliveryFeeInput] = useState<string>(() => String(settings.deliveryFee));
+
+  useEffect(() => {
+    if (!isAdmin) {
+      seenOrderIdsRef.current = null;
+      return;
+    }
+    if (seenOrderIdsRef.current === null) {
+      if (orders.length > 0) {
+        seenOrderIdsRef.current = new Set(orders.map((o) => o.id));
+      }
+      return;
+    }
+    const brandNew = orders.filter(
+      (o) => o.status === 'new' && !seenOrderIdsRef.current?.has(o.id)
+    );
+    seenOrderIdsRef.current = new Set(orders.map((o) => o.id));
+    if (brandNew.length > 0) {
+      setNewOrderAlertRef(brandNew[0].reference);
+      if (soundEnabled) playNewOrderChime();
+    }
+  }, [orders, isAdmin, soundEnabled]);
+
+  const handleToggleSound = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    storage.setOrderSoundEnabled(next);
+    if (next) playNewOrderChime();
+  };
+
+  const handleQuickToggleOpen = async () => {
+    if (togglingStoreOpen) return;
+    setTogglingStoreOpen(true);
+    try {
+      const nextOpen = settings.isOpen === false;
+      await onSaveSettings({ ...settings, isOpen: nextOpen });
+      showToast(nextOpen ? t.restaurantOpen : t.restaurantClosed);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setTogglingStoreOpen(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setErrorToast('');
@@ -486,9 +561,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         ...v,
         price: parsePriceValue(variantPriceInputs[v.id] ?? String(v.price)),
       }));
+    const cleanedAddons = (editingItem.addons ?? [])
+      .filter((a) => a.labelAr.trim() || a.labelEn.trim())
+      .map((a) => ({
+        ...a,
+        price: parsePriceValue(addonPriceInputs[a.id] ?? String(a.price)),
+      }));
     const nextItem: MenuItem = {
       ...editingItem,
       variants: cleanedVariants.length > 0 ? cleanedVariants : undefined,
+      addons: cleanedAddons.length > 0 ? cleanedAddons : undefined,
       price: parsePriceValue(itemPriceInput),
     };
 
@@ -559,7 +641,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleExportJson = () => {
-    const payload = JSON.stringify({ settings, categories, items, orders, dayShifts }, null, 2);
+    const payload = JSON.stringify(
+      { settings, categories, items, orders, dayShifts, coupons },
+      null,
+      2
+    );
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -639,6 +725,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'orders', label: t.tabOrders, icon: <ShoppingBag className="h-4 w-4" /> },
     { id: 'items', label: t.tabItems, icon: <Package className="h-4 w-4" /> },
     { id: 'categories', label: t.tabCategories, icon: <Tags className="h-4 w-4" /> },
+    { id: 'tools', label: t.tabTools, icon: <Wrench className="h-4 w-4" /> },
     { id: 'settings', label: t.tabSettings, icon: <Settings className="h-4 w-4" /> },
   ];
 
@@ -662,18 +749,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={togglingStoreOpen}
+              onClick={() => void handleQuickToggleOpen()}
+              className={`rounded-lg border px-2.5 h-9 text-[11px] sm:text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                settings.isOpen === false
+                  ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                  : 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              {settings.isOpen === false ? t.restaurantClosed : t.restaurantOpen}
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              title={soundEnabled ? t.soundAlertOn : t.soundAlertOff}
+              aria-label={soundEnabled ? t.soundAlertOn : t.soundAlertOff}
+              className={`flex h-9 w-9 items-center justify-center rounded-lg border cursor-pointer ${
+                soundEnabled
+                  ? 'border-[#D4AF37]/45 bg-[#D4AF37]/10 text-[#F2D675]'
+                  : 'border-white/10 text-[#F5F2EA]/45'
+              }`}
+            >
+              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            </button>
             <button
               type="button"
               onClick={onToggleLang}
-              className="rounded-lg border border-white/10 px-3 h-9 text-xs font-medium text-[#F5F2EA]/80 hover:text-[#F2D675] cursor-pointer"
+              className="rounded-lg border border-white/10 px-2.5 sm:px-3 h-9 text-xs font-medium text-[#F5F2EA]/80 hover:text-[#F2D675] cursor-pointer"
             >
               {lang === 'ar' ? 'EN' : 'ع'}
             </button>
             <button
               type="button"
               onClick={onExit}
-              className="rounded-lg border gold-border px-3 h-9 text-xs font-medium text-[#F2D675] hover:bg-[#D4AF37]/10 cursor-pointer whitespace-nowrap"
+              className="hidden sm:inline-flex items-center rounded-lg border gold-border px-3 h-9 text-xs font-medium text-[#F2D675] hover:bg-[#D4AF37]/10 cursor-pointer whitespace-nowrap"
             >
               {t.backToStore}
             </button>
@@ -722,6 +834,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {errorToast && (
         <div className="fixed top-20 end-4 z-50 rounded-xl border border-red-400/40 bg-[#231212] px-4 py-2.5 text-sm font-medium text-red-200 shadow-lg">
           {errorToast}
+        </div>
+      )}
+
+      {newOrderAlertRef && (
+        <div
+          role="alert"
+          className="mx-auto mt-3 max-w-7xl px-4 sm:px-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border gold-border-strong bg-[#D4AF37]/15 px-4 py-3 shadow-lg">
+            <div className="flex items-center gap-2.5 text-sm font-bold text-[#F2D675]">
+              <Bell className="h-5 w-5 animate-bounce text-[#F2D675]" />
+              <span>
+                {t.newOrderBanner}{' '}
+                <span className="font-mono" dir="ltr">
+                  #{newOrderAlertRef}
+                </span>
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('orders');
+                  setOrdersView('current');
+                  setNewOrderAlertRef(null);
+                }}
+                className="rounded-lg gold-gradient-bg px-3 py-1.5 text-xs font-bold text-[#0A0A0A] cursor-pointer"
+              >
+                {t.viewDayOrders}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewOrderAlertRef(null)}
+                aria-label={t.close}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#F5F2EA]/70 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -840,14 +992,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={openStartNewDayModal}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border gold-border-strong bg-[#D4AF37]/15 px-4 py-2 text-xs sm:text-sm font-bold text-[#F2D675] hover:bg-[#D4AF37]/25 cursor-pointer min-h-[42px] shrink-0"
-                >
-                  <CalendarPlus className="h-4 w-4" />
-                  <span>{t.startNewDay}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={baseOrdersForView.length === 0}
+                    onClick={() => {
+                      const title =
+                        ordersView === 'saved' && selectedShift
+                          ? selectedShift.label
+                          : ordersView === 'all'
+                          ? t.allOrdersView
+                          : t.currentDay;
+                      exportOrdersCsv(
+                        baseOrdersForView,
+                        `al-atawla-orders-${new Date().toISOString().slice(0, 10)}.csv`,
+                        lang,
+                        settings
+                      );
+                      void title;
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#181715] px-3 py-2 text-xs font-semibold text-[#F5F2EA]/85 hover:border-[#D4AF37]/45 hover:text-[#F2D675] disabled:opacity-40 cursor-pointer min-h-[40px]"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    <span>{t.exportCsv}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={baseOrdersForView.length === 0}
+                    onClick={() => {
+                      const title =
+                        ordersView === 'saved' && selectedShift
+                          ? selectedShift.label
+                          : ordersView === 'all'
+                          ? t.allOrdersView
+                          : t.currentDay;
+                      printDailyReport(title, baseOrdersForView, settings, lang);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#181715] px-3 py-2 text-xs font-semibold text-[#F5F2EA]/85 hover:border-[#D4AF37]/45 hover:text-[#F2D675] disabled:opacity-40 cursor-pointer min-h-[40px]"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    <span>{t.printReport}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openStartNewDayModal}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border gold-border-strong bg-[#D4AF37]/15 px-4 py-2 text-xs sm:text-sm font-bold text-[#F2D675] hover:bg-[#D4AF37]/25 cursor-pointer min-h-[40px] shrink-0"
+                  >
+                    <CalendarPlus className="h-4 w-4" />
+                    <span>{t.startNewDay}</span>
+                  </button>
+                </div>
               </div>
 
               {ordersView === 'current' && (
@@ -1000,6 +1194,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </button>
                             <button
                               type="button"
+                              onClick={() =>
+                                exportOrdersCsv(
+                                  liveOrders,
+                                  `al-atawla-${shift.id}.csv`,
+                                  lang,
+                                  settings
+                                )
+                              }
+                              aria-label={t.exportCsv}
+                              title={t.exportCsv}
+                              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 text-[#F5F2EA]/80 hover:border-[#D4AF37]/45 hover:text-[#F2D675] cursor-pointer shrink-0"
+                            >
+                              <FileSpreadsheet className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                printDailyReport(shift.label, liveOrders, settings, lang)
+                              }
+                              aria-label={t.printReport}
+                              title={t.printReport}
+                              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 text-[#F5F2EA]/80 hover:border-[#D4AF37]/45 hover:text-[#F2D675] cursor-pointer shrink-0"
+                            >
+                              <Printer className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setConfirmDeleteShiftId(shift.id)}
                               aria-label={t.deleteDayWithOrders}
                               title={t.deleteDayWithOrders}
@@ -1125,6 +1346,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </select>
                                 <button
                                   type="button"
+                                  onClick={() => printOrderReceipt(order, settings, lang)}
+                                  aria-label={t.printReceipt}
+                                  title={t.printReceipt}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg border gold-border bg-[#D4AF37]/10 text-[#F2D675] hover:bg-[#D4AF37]/20 cursor-pointer shrink-0"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => setConfirmDeleteOrderId(order.id)}
                                   aria-label={t.delete}
                                   title={t.delete}
@@ -1163,20 +1393,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                           <div className="border-t border-white/[0.06] pt-3 space-y-1 text-xs text-[#F5F2EA]/80">
                             {order.items.map((line) => (
-                              <div key={line.cartKey} className="flex justify-between gap-2">
-                                <span>
-                                  {lang === 'ar' ? line.nameAr : line.nameEn}
-                                  {line.variantLabelAr
-                                    ? ` (${lang === 'ar' ? line.variantLabelAr : line.variantLabelEn})`
-                                    : ''}{' '}
-                                  × {line.quantity}
-                                  {line.notes ? ` — ${line.notes}` : ''}
-                                </span>
-                                <span className="tabular-nums shrink-0">
-                                  {formatCurrency(line.unitPrice * line.quantity, lang, settings)}
-                                </span>
+                              <div key={line.cartKey} className="space-y-0.5">
+                                <div className="flex justify-between gap-2">
+                                  <span>
+                                    {lang === 'ar' ? line.nameAr : line.nameEn}
+                                    {line.variantLabelAr
+                                      ? ` (${lang === 'ar' ? line.variantLabelAr : line.variantLabelEn})`
+                                      : ''}{' '}
+                                    × {line.quantity}
+                                    {line.notes ? ` — ${line.notes}` : ''}
+                                  </span>
+                                  <span className="tabular-nums shrink-0">
+                                    {formatCurrency(line.unitPrice * line.quantity, lang, settings)}
+                                  </span>
+                                </div>
+                                {line.addons && line.addons.length > 0 && (
+                                  <p className="text-[11px] text-[#F2D675]/75 ps-2">
+                                    +{' '}
+                                    {line.addons
+                                      .map((a) => (lang === 'ar' ? a.labelAr : a.labelEn))
+                                      .filter(Boolean)
+                                      .join(lang === 'ar' ? '، ' : ', ')}
+                                  </p>
+                                )}
                               </div>
                             ))}
+                            {Number(order.discount ?? 0) > 0 && (
+                              <div className="flex justify-between gap-2 pt-1.5 text-emerald-300 font-semibold">
+                                <span>
+                                  {t.discountLabel}
+                                  {order.couponCode ? ` (${order.couponCode})` : ''}
+                                </span>
+                                <span className="tabular-nums">
+                                  -{formatCurrency(Number(order.discount ?? 0), lang, settings)}
+                                </span>
+                              </div>
+                            )}
                             {order.notes && (
                               <p className="pt-1.5 text-[#F2D675]/80">{order.notes}</p>
                             )}
@@ -1233,6 +1485,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   });
                   setItemPriceInput('');
                   setVariantPriceInputs({});
+                  setAddonPriceInputs({});
                 }}
                 className="inline-flex items-center justify-center gap-2 rounded-xl gold-gradient-bg px-4 py-2.5 text-sm font-bold text-[#0A0A0A] cursor-pointer min-h-[42px] shrink-0"
               >
@@ -1310,9 +1563,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           for (const v of vars) {
                             priceMap[v.id] = String(v.price);
                           }
-                          setEditingItem({ ...item, variants: vars });
+                          const adds = item.addons ? [...item.addons] : [];
+                          const addonMap: Record<string, string> = {};
+                          for (const a of adds) {
+                            addonMap[a.id] = String(a.price);
+                          }
+                          setEditingItem({ ...item, variants: vars, addons: adds });
                           setItemPriceInput(String(item.price));
                           setVariantPriceInputs(priceMap);
+                          setAddonPriceInputs(addonMap);
                         }}
                         className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs hover:border-[#D4AF37]/50 hover:text-[#F2D675] cursor-pointer"
                       >
@@ -1418,6 +1677,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
+        {tab === 'tools' && (
+          <AdminToolsTab
+            lang={lang}
+            settings={settings}
+            coupons={coupons}
+            onUpsertCoupon={onUpsertCoupon}
+            onDeleteCoupon={onDeleteCoupon}
+            onShowToast={showToast}
+            onShowError={showError}
+          />
+        )}
+
         {tab === 'settings' && (
           <form
             onSubmit={async (e) => {
@@ -1434,6 +1705,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             }}
             className="max-w-2xl space-y-5 rounded-2xl border border-white/10 bg-[#121212] p-5 sm:p-6"
           >
+            <div className="rounded-xl border gold-border bg-[#181715] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-[#F2D675]">{t.closedSettingsTitle}</p>
+                  <p className="text-xs text-[#F5F2EA]/60">
+                    {draftSettings.isOpen === false ? t.restaurantClosed : t.restaurantOpen}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      isOpen: draftSettings.isOpen === false ? true : false,
+                    })
+                  }
+                  className={`rounded-xl border px-4 py-2 text-xs font-bold cursor-pointer ${
+                    draftSettings.isOpen === false
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                      : 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+                  }`}
+                >
+                  {draftSettings.isOpen === false ? t.restaurantClosed : t.restaurantOpen}
+                </button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs text-[#F5F2EA]/75">
+                  <span>{t.closedMsgArLabel}</span>
+                  <input
+                    type="text"
+                    maxLength={LIMITS.closedMsgMax}
+                    value={draftSettings.closedMessageAr ?? ''}
+                    onChange={(e) =>
+                      setDraftSettings({ ...draftSettings, closedMessageAr: e.target.value })
+                    }
+                    placeholder={t.closedDefaultBanner}
+                    className="w-full rounded-xl border border-white/10 bg-[#121212] px-3 py-2 text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-xs text-[#F5F2EA]/75">
+                  <span>{t.closedMsgEnLabel}</span>
+                  <input
+                    type="text"
+                    maxLength={LIMITS.closedMsgMax}
+                    value={draftSettings.closedMessageEn ?? ''}
+                    onChange={(e) =>
+                      setDraftSettings({ ...draftSettings, closedMessageEn: e.target.value })
+                    }
+                    placeholder="Temporarily closed..."
+                    className="w-full rounded-xl border border-white/10 bg-[#121212] px-3 py-2 text-xs"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={playNewOrderChime}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 text-xs text-[#F2D675] hover:bg-white/5 cursor-pointer"
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                <span>{t.testSound}</span>
+              </button>
+            </div>
+
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="space-y-1.5 text-sm">
                 <span>الاسم (عربي)</span>
@@ -1785,6 +2119,107 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setVariantPriceInputs((prev) => {
                         const copy = { ...prev };
                         delete copy[v.id];
+                        return copy;
+                      });
+                    }}
+                    className="col-span-1 flex items-center justify-center text-red-400 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-2 border-t border-white/10 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#F2D675]">{t.addonsEditorTitle}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const newId = `a-${Date.now()}`;
+                    const next: ItemAddon[] = [
+                      ...(editingItem.addons ?? []),
+                      { id: newId, labelAr: '', labelEn: '', price: 0 },
+                    ];
+                    setEditingItem({ ...editingItem, addons: next });
+                    setAddonPriceInputs((prev) => ({ ...prev, [newId]: '0' }));
+                  }}
+                  className="text-xs text-[#D4AF37] hover:underline cursor-pointer"
+                >
+                  + {t.addAddon}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-[#F5F2EA]/50">{t.quickAddPresets}</span>
+                {ADDON_PRESETS.map((preset) => {
+                  const exists = (editingItem.addons ?? []).some((a) => a.id === preset.id);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={exists}
+                      onClick={() => {
+                        const next = [...(editingItem.addons ?? []), { ...preset }];
+                        setEditingItem({ ...editingItem, addons: next });
+                        setAddonPriceInputs((prev) => ({
+                          ...prev,
+                          [preset.id]: String(preset.price),
+                        }));
+                      }}
+                      className="rounded-lg border border-white/10 bg-[#181715] px-2 py-1 text-[11px] text-[#F5F2EA]/80 hover:border-[#D4AF37]/45 hover:text-[#F2D675] disabled:opacity-35 cursor-pointer"
+                    >
+                      + {lang === 'ar' ? preset.labelAr : preset.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(editingItem.addons ?? []).map((a, i) => (
+                <div key={a.id} className="grid grid-cols-12 gap-2">
+                  <input
+                    placeholder="إضافة (عربي)"
+                    value={a.labelAr}
+                    onChange={(e) => {
+                      const next = [...(editingItem.addons ?? [])];
+                      next[i] = { ...a, labelAr: e.target.value };
+                      setEditingItem({ ...editingItem, addons: next });
+                    }}
+                    className="col-span-4 rounded-lg border border-white/10 bg-[#181715] px-2.5 py-2 text-xs"
+                  />
+                  <input
+                    placeholder="EN"
+                    value={a.labelEn}
+                    onChange={(e) => {
+                      const next = [...(editingItem.addons ?? [])];
+                      next[i] = { ...a, labelEn: e.target.value };
+                      setEditingItem({ ...editingItem, addons: next });
+                    }}
+                    className="col-span-4 rounded-lg border border-white/10 bg-[#181715] px-2.5 py-2 text-xs"
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    placeholder="0"
+                    value={addonPriceInputs[a.id] ?? String(a.price)}
+                    onChange={(e) => {
+                      const normalized = normalizeNumericInput(e.target.value);
+                      setAddonPriceInputs((prev) => ({ ...prev, [a.id]: normalized }));
+                      const next = [...(editingItem.addons ?? [])];
+                      next[i] = { ...a, price: parsePriceValue(normalized) };
+                      setEditingItem({ ...editingItem, addons: next });
+                    }}
+                    className="col-span-3 rounded-lg border border-white/10 bg-[#181715] px-2 py-2 text-xs text-start tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = (editingItem.addons ?? []).filter((_, idx) => idx !== i);
+                      setEditingItem({ ...editingItem, addons: next });
+                      setAddonPriceInputs((prev) => {
+                        const copy = { ...prev };
+                        delete copy[a.id];
                         return copy;
                       });
                     }}

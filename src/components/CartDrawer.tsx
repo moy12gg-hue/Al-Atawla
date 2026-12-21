@@ -30,6 +30,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   const deliveryFee = items.length > 0 ? settings.deliveryFee : 0;
   const total = subtotal + deliveryFee;
+  const isStoreClosed = settings.isOpen === false;
 
   return (
     <AnimatePresence>
@@ -112,6 +113,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                   {lang === 'ar' ? item.variantLabelAr : item.variantLabelEn}
                                 </p>
                               )}
+                              {item.addons && item.addons.length > 0 && (
+                                <p className="text-[11px] text-[#F2D675]/75 mt-0.5 leading-snug">
+                                  +{' '}
+                                  {item.addons
+                                    .map((a) => (lang === 'ar' ? a.labelAr : a.labelEn))
+                                    .filter(Boolean)
+                                    .join(lang === 'ar' ? '، ' : ', ')}
+                                </p>
+                              )}
                               {item.notes && (
                                 <p className="mt-1 text-xs text-[#F5F2EA]/55 line-clamp-2">
                                   {item.notes}
@@ -178,12 +188,24 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </div>
                   </div>
 
+                  {isStoreClosed && (
+                    <p className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-center text-xs font-medium text-amber-200 leading-relaxed">
+                      {(lang === 'ar' ? settings.closedMessageAr : settings.closedMessageEn) ||
+                        t.closedDefaultBanner}
+                    </p>
+                  )}
+
                   <button
                     type="button"
+                    disabled={isStoreClosed}
                     onClick={onProceedCheckout}
-                    className="w-full rounded-xl bg-[#25D366] hover:bg-[#20bd5a] py-3.5 text-sm sm:text-base font-bold text-[#071A0E] transition-colors cursor-pointer min-h-[50px]"
+                    className={`w-full rounded-xl py-3.5 text-sm sm:text-base font-bold transition-colors min-h-[50px] ${
+                      isStoreClosed
+                        ? 'bg-white/10 text-[#F5F2EA]/40 cursor-not-allowed'
+                        : 'bg-[#25D366] hover:bg-[#20bd5a] text-[#071A0E] cursor-pointer'
+                    }`}
                   >
-                    {t.checkout}
+                    {isStoreClosed ? t.restaurantClosed : t.checkout}
                   </button>
                 </div>
               </>

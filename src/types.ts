@@ -9,6 +9,23 @@ export interface ItemVariant {
   price: number;
 }
 
+export interface ItemAddon {
+  id: string;
+  labelAr: string;
+  labelEn: string;
+  price: number;
+}
+
+export type CouponType = 'percent' | 'fixed';
+
+export interface Coupon {
+  code: string;
+  type: CouponType;
+  value: number;
+  minOrder: number;
+  active: boolean;
+}
+
 export interface Category {
   id: string;
   nameAr: string;
@@ -28,6 +45,7 @@ export interface MenuItem {
   descriptionEn: string;
   price: number;
   variants?: ItemVariant[];
+  addons?: ItemAddon[];
   imageUrl: string;
   available: boolean;
   badges?: ItemBadge[];
@@ -43,6 +61,7 @@ export interface CartItem {
   variantId?: string;
   variantLabelAr?: string;
   variantLabelEn?: string;
+  addons?: ItemAddon[];
   unitPrice: number;
   quantity: number;
   notes?: string;
@@ -61,6 +80,8 @@ export interface OrderRecord {
   notes?: string;
   items: CartItem[];
   subtotal: number;
+  couponCode?: string;
+  discount?: number;
   deliveryFee: number;
   total: number;
   language: Language;
@@ -107,6 +128,9 @@ export interface RestaurantSettings {
   mapUrl: string;
   currencyAr: string;
   currencyEn: string;
+  isOpen?: boolean;
+  closedMessageAr?: string;
+  closedMessageEn?: string;
 }
 
 export interface Review {
